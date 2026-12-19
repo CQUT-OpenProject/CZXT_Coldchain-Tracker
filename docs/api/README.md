@@ -10,7 +10,7 @@
 | ---------- | --------------------- | -------------- | ------------------------------------------ |
 | `/latest`  | batchId               | `latestQuery`  | `latest`，设备最新时隙及同批次最近有效测温 |
 | `/batches` | 无                    | `batchesQuery` | `batches`，运输批次列表                    |
-| `/samples` | batchId、fromMs、toMs | `rangeQuery`   | `samples`，逐秒采样                        |
+| `/samples` | batchId、fromMs、toMs | `rangeQuery`   | `samples`，周期采样                        |
 | `/alerts`  | batchId、fromMs、toMs | `rangeQuery`   | `alerts`，温度和存储事件，含恢复           |
 
 例如，以下请求查询示例批次开始后的前 10 秒。返回对象见 examples.json 的 `samples`，其中每个 `items[].record` 也是一条设备采样示例。
@@ -59,8 +59,8 @@ pending 表示等待设备。超时仍未获证实时显示 uncertain 并禁止�
 
 - deviceId、batchId、bootId、volumeId 分别标识设备、运输批次、启动和日志卷。标识使用 1–128 个 ASCII 字母、数字、下划线或连字符。每次启动产生新 bootId，卷标识不得复用。
 - atMs 为采样或事件发生时刻。所有绝对时间均为 UTC Unix 毫秒，null 表示无可信时刻。设备未校时时 atMs 必须为 null，仍记录启动以来的单调毫秒 uptimeMs。时间和序号均为非负安全整数。
-- 采样键为 (deviceId, batchId, bootId, seq)。seq 每秒递增，保留缺失时隙的序号间隔。door 为 open、closed 或 error。
-- temperature.status 为 valid 时 valueC 是实测摄氏度。未到测温时间为 not_due，读取失败为 failed，两者的 valueC 均为 null。每 3 秒独立测温，每 10 秒落盘、30 秒上报，写入、上报和即时事件均不重置测温周期。
+- 采样键为 (deviceId, batchId, bootId, seq)。seq 是启动后的秒数，保留缺失时隙的序号间隔；当前固件每 9 秒生成一条样本，相邻序号相差 9。door 为 open、closed 或 error。
+- temperature.status 为 valid 时 valueC 是实测摄氏度。未到测温时间为 not_due，读取失败为 failed，两者的 valueC 均为 null。当前固件每 9 秒采集并尝试测温，读取失败不改变上次判定；温度事件仍立即上报。接口继续接受历史逐秒样本和缺样序号。
 - 每条采样记录当时的 lowC 和 highC，要求 lowC < highC。alarm 初始为 unknown，仅由新有效读数更新。低于下限为 low，高于上限为 high，含两端点的区间内为 normal。开门和测温失败均不改变上次判定。storage 为 ok、full 或 error。
 - 事件键为 (deviceId, bootId, eventSeq)，eventSeq 在一次启动内独立递增。状态变化立即上报，持续同一状态不重复触发。断线补传和周期包中的同一事件沿用原键与发生时间。
 - detail.kind 为 temperature_low、temperature_high 或 temperature_recovered 时，sampleSeq 指向同一次启动、同批次的有效样本，附带原读数与上下限。触发和恢复分别记录，用各自的 atMs 表达时间。storage_full 和 storage_recovered 指明受影响的卷，无需关联成功落盘的样本。
@@ -83,6 +83,6 @@ vp run dev
 
 ## 整卷确认
 
-- 持久化模式使用单个 QoS 1 PUBLISH 发送 `{"sealed":["<记录 JSON 原文>", "..."]}`。同卷 1–40 条，每条最长 768 个字符，不含换行。设备、批次、启动和卷号必须一致，样本序号和事件序号分别去重。禁止同时携带 records。正常卷包含同一组 30 个时隙中的样本及其温度事件，按样本在前、事件在后排列。即时温度事件沿用相同的卷号和事件序号。
+- 持久化模式使用单个 QoS 1 PUBLISH 发送 `{"sealed":["<记录 JSON 原文>", "..."]}`。同卷 1–40 条，每条最长 768 个字符，不含换行。设备、批次、启动和卷号必须一致，样本序号和事件序号分别去重。禁止同时携带 records。正常卷包含同一 30 秒窗口中的 9 秒周期样本及其温度事件，按样本在前、事件在后排列。即时温度事件沿用相同的卷号和事件序号。
 - Worker 校验设备与主题，解析并校验每条记录。在一次 D1 事务中写入所有记录。同键同文允许重试，同键异文使整卷回滚。按数组顺序用单个 LF 拼接解码后的记录原文，末尾不加 LF，保留小数尾零。确认值为 `CC1-` 加该 UTF-8 字节串 SHA-256 的 64 位小写十六进制摘要。单包方案没有缺片列表，遗漏、截断或重排会导致报文解析失败或确认摘要不匹配，设备重发整卷。
 - 设备每次连接订阅 `$oc/devices/{deviceId}/sys/messages/down`，只接受本设备主题中与待确认卷完全一致的确认值。超时 45 秒重发。确认后重新读盘比对整卷，以 LittleFS 原子重命名到 confirmed 持久化回收决定，随后删除。重启时清理 confirmed，其他待确认文件保留并重新投递。HTTP 成功、MQTT PUBACK 和其他卷的确认均不触发删除。
