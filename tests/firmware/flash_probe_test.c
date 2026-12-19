@@ -101,7 +101,9 @@ static void storage(void)
     Window w = {.count = 10};
     for (unsigned i = 0; i < 10; ++i) {
         w.ticks[i].sample = (Sample){
-            .seq = i, .time = {i * 1000, -1}, .reading = i % 3 ? TEMP_NOT_DUE : TEMP_FAILED};
+            .seq = i * TRACKER_SAMPLE_SECONDS,
+            .time = {i * TRACKER_SAMPLE_SECONDS * 1000ULL, -1},
+            .reading = TEMP_FAILED};
     }
     BenchReport first = {0}, next = {0};
     scenario = WRONG_OFFSET;
@@ -131,10 +133,11 @@ static void storage(void)
     w.count = 10;
     BatchLog stale = log;
     for (unsigned batch = 0; batch < LOG_CAPACITY; ++batch) {
-        w.first_seq = 10 * batch;
+        w.first_seq = 10 * TRACKER_SAMPLE_SECONDS * batch;
         for (unsigned i = 0; i < 10; ++i) {
-            w.ticks[i].sample.seq = w.first_seq + i;
-            w.ticks[i].sample.time.uptime_ms = (w.first_seq + i) * 1000;
+            w.ticks[i].sample.seq = w.first_seq + i * TRACKER_SAMPLE_SECONDS;
+            w.ticks[i].sample.time.uptime_ms =
+                (w.first_seq + i * TRACKER_SAMPLE_SECONDS) * 1000ULL;
         }
         assert(!bench_batches(&log, &config, &w));
         assert(log.count == batch + 1 && log.free_blocks == 4 - batch);
@@ -155,9 +158,9 @@ static void storage(void)
         assert(bench_batches(&stale, &config, &w) < 0 && mutations == writes);
     }
     for (unsigned batch = LOG_CAPACITY; batch < 20; ++batch) {
-        w.first_seq = batch * 10;
+        w.first_seq = 10 * TRACKER_SAMPLE_SECONDS * batch;
         for (unsigned i = 0; i < 10; ++i)
-            w.ticks[i].sample.seq = w.first_seq + i;
+            w.ticks[i].sample.seq = w.first_seq + i * TRACKER_SAMPLE_SECONDS;
         BatchLog before = log;
         if (batch == LOG_CAPACITY) {
             // 模拟临时文件创建后、数据提交前的写入失败。

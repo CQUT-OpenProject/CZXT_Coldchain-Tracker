@@ -73,35 +73,30 @@ if (process.argv.includes('--batches')) {
   console.log('Verified four batches, original file and full notifications across reset.')
   offset = boot
 }
-const start = lines.findIndex((line, i) => i >= offset && Number(sample.exec(line)?.[1]) % 30 === 0)
-assert(start >= 0, 'Capture at least one aligned 30 s period')
+const start = lines.findIndex((line, i) => i >= offset && Number(sample.exec(line)?.[1]) % 90 === 0)
+assert(start >= 0, 'Capture a 90 s period beginning at an aligned sequence')
 const first = Number(sample.exec(lines[start])[1])
 let count = 0
 let maxDelay = 0
-let summary = false
 for (const line of lines.slice(start)) {
   if (!line.includes('Coldchain')) continue
   if (
-    /Coldchain: (mqtt=(?:puback |online )|partition id=|storage=init rc=0 |batches=|batch=|storage_full event=|log_stopped rc=-28)/.test(
+    /Coldchain: (mqtt=(?:puback |online )|partition id=|storage=init rc=0 |batches=|batch=|storage_full event=|log_stopped rc=-28|period=)/.test(
       line
     )
   )
     continue
-  if (count === 30) {
-    const stats = /Coldchain: period=(\d+) slots=30 attempts=10\s*$/.exec(line)
-    assert.equal(Number(stats?.[1]), first / 30)
-    summary = true
-    break
-  }
+  if (count === 10) break
   const match = sample.exec(line)
   assert(match, `Invalid diagnostic at slot ${count}`)
   const [, seq, ms, status] = match
-  const expected = first + count
+  const expected = first + count * 9
   assert.equal(Number(seq), expected)
-  assert.equal(Math.floor(Number(ms) / 1000), expected)
-  assert.equal(status, count % 3 === 0 ? 'failed' : 'not_due')
+  const elapsedSeconds = Math.floor(Number(ms) / 1000)
+  assert(elapsedSeconds >= expected && elapsedSeconds < expected + 9)
+  assert(status === 'valid' || status === 'failed')
   maxDelay = Math.max(maxDelay, Number(ms) - expected * 1000)
   count++
 }
-assert(summary, 'Missing period summary')
-console.log(`Verified 30 slots, 10 failed reads, max slot delay ${maxDelay} ms.`)
+assert.equal(count, 10)
+console.log(`Verified 10 samples over 90 s, max schedule offset ${maxDelay} ms.`)

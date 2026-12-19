@@ -40,22 +40,23 @@ bool tracker_tick(Tracker *t, Stamp now, ReadFrame read, void *context, Tick *ou
         return false;
     }
     uint64_t elapsed = now.uptime_ms - t->origin_ms;
-    uint64_t seq = elapsed / 1000;
+    uint64_t seq = elapsed / 1000 / TRACKER_SAMPLE_SECONDS * TRACKER_SAMPLE_SECONDS;
     if (seq < t->next_seq) {
         return false;
     }
     // 跳过的时隙保持缺失，不得背靠背补采。
-    t->next_seq = seq + 1;
+    t->next_seq = seq + TRACKER_SAMPLE_SECONDS;
     Alarm previous = t->latest.alarm;
     Sample s = { .time = now, .seq = seq, .door = t->door, .storage = t->storage,
                  .alarm = previous };
     *out = (Tick){0};
     if (now.uptime_ms >= t->next_read_ms) {
         uint8_t frame[5];
-        // 保持在原 3 秒网格上，并保证相邻实际测温间隔大于 2 秒。
-        t->next_read_ms = t->origin_ms + (elapsed / 3000 + 1) * 3000;
+        // 采集与上报保持同一节奏，延迟时不留背靠背补采。
+        uint64_t period = TRACKER_SAMPLE_SECONDS * 1000ULL;
+        t->next_read_ms = t->origin_ms + (elapsed / period + 1) * period;
         if (t->next_read_ms - now.uptime_ms <= 2000) {
-            t->next_read_ms += 3000;
+            t->next_read_ms += period;
         }
         s.reading = TEMP_FAILED;
         if (read(context, frame) && dht11_decode(frame, &s.temp10)) {

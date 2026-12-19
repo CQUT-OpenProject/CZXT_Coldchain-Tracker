@@ -33,15 +33,15 @@ static void disconnected_cycle(void)
         tracker_opto(&t, now.uptime_ms, -1);
         Tick tick;
         bool due = tracker_tick(&t, now, read_frame, &missing, &tick);
-        assert(due == (ms % 1000 == 0));
+        assert(due == (ms % 9000 == 0));
         if (due) {
-            assert(tick.sample.seq == ms / 1000);
-            assert(tick.sample.reading == (ms % 3000 ? TEMP_NOT_DUE : TEMP_FAILED));
+            assert(tick.sample.seq == ms / 9000 * 9);
+            assert(tick.sample.reading == TEMP_FAILED);
             assert(tick.sample.door == DOOR_ERROR && tick.sample.storage == STORE_ERROR);
             assert(tick.sample.alarm == ALARM_UNKNOWN && !tick.has_event);
         }
     }
-    assert(t.next_seq == 30 && t.last_valid.reading != TEMP_VALID);
+    assert(t.next_seq == 36 && t.last_valid.reading != TEMP_VALID);
 }
 
 static void inputs(void)
@@ -76,22 +76,22 @@ static void inputs(void)
     assert(tracker_tick(&t, (Stamp){100, -1}, read_frame, &temp, &tick));
     assert(!tick.has_event && tick.sample.alarm == ALARM_NORMAL);
     assert(!tracker_tick(&t, (Stamp){1099, -1}, read_frame, &temp, &tick));
-    assert(tracker_tick(&t, (Stamp){5100, -1}, read_frame, &temp, &tick));
-    assert(tick.sample.seq == 5 && tick.sample.reading == TEMP_VALID);
-    assert(tracker_tick(&t, (Stamp){6100, -1}, read_frame, &temp, &tick));
-    assert(tick.sample.reading == TEMP_NOT_DUE);
     assert(tracker_tick(&t, (Stamp){9100, -1}, read_frame, &temp, &tick));
-    assert(tick.sample.reading == TEMP_VALID);
+    assert(tick.sample.seq == 9 && tick.sample.reading == TEMP_VALID);
+    assert(tracker_tick(&t, (Stamp){18100, -1}, read_frame, &temp, &tick));
+    assert(tick.sample.seq == 18 && tick.sample.reading == TEMP_VALID);
+    assert(tracker_tick(&t, (Stamp){36100, -1}, read_frame, &temp, &tick));
+    assert(tick.sample.seq == 36 && tick.sample.reading == TEMP_VALID);
     Window missing = {0};
     assert(window_push(&missing, 10, &tick));
-    assert(window_due(&missing, 10, 10000) && missing.count == 1);
-    assert(tracker_tick(&t, (Stamp){10100, -1}, read_frame, &temp, &tick));
+    assert(window_due(&missing, 10, 40000) && missing.count == 1);
+    assert(tracker_tick(&t, (Stamp){45100, -1}, read_frame, &temp, &tick));
     assert(!window_push(&missing, 10, &tick));
-    assert(missing.ticks[0].sample.seq == 9);
+    assert(missing.ticks[0].sample.seq == 36);
 }
 
 static char scratch[1024];
-static Window upload, log_batch;
+static Window upload;
 static FILE *records;
 
 static void emit_event(const Event *event)
@@ -109,16 +109,21 @@ static void run_cycle(lfs_t *fs)
     assert(!lfs_file_open(fs, &file, "vol", LFS_O_WRONLY | LFS_O_CREAT | LFS_O_EXCL));
     int values[] = {81, 90, -1, 80, 20, 19, 19, 20, 30, 50};
     unsigned reads = 0, events = 0;
-    for (unsigned i = 0; i < 30; ++i) {
-        Stamp stamp = {i * 1000, i ? 1797465600000LL + i * 1000 : -1};
+    Window log_windows = {0};
+    upload = (Window){0};
+    for (unsigned second = 0; second < 270; ++second) {
+        Stamp stamp = {second * 1000ULL,
+                       second ? 1797465600000LL + second * 1000LL : -1};
         tracker_opto(&t, stamp.uptime_ms, 1);
         Tick tick = {0};
-        assert(tracker_tick(&t, stamp, read_frame, &values[i / 3], &tick));
-        assert(tick.sample.seq == i);
-        assert((tick.sample.reading != TEMP_NOT_DUE) == (i % 3 == 0));
+        if (!tracker_tick(&t, stamp, read_frame, &values[upload.count / 3], &tick))
+            continue;
+        unsigned i = upload.count;
+        assert(tick.sample.seq == i * 9);
+        assert(tick.sample.reading != TEMP_NOT_DUE);
         reads += tick.sample.reading != TEMP_NOT_DUE;
         if (i == 6) {
-            assert(tick.sample.reading == TEMP_FAILED && t.last_valid.seq == 3);
+            assert(tick.sample.reading == TEMP_FAILED && t.last_valid.seq == 45);
             assert(tick.sample.alarm == ALARM_HIGH);
         }
         if (tick.has_event) {
@@ -128,19 +133,17 @@ static void run_cycle(lfs_t *fs)
             assert(tick.event.seq == events++);
             emit_event(&tick.event);
         }
-        assert(window_push(&upload, 30, &tick));
-        assert(window_push(&log_batch, 10, &tick));
-        assert(!window_push(&log_batch, 10, &tick));
-        assert(!window_due(&log_batch, 10, stamp.uptime_ms));
-        if (window_due(&log_batch, 10, stamp.uptime_ms + 1000)) {
-            assert(log_batch.count == 10);
-            assert(reads == (i == 9 ? 4u : 3u));
-            reads = 0;
-            assert(!log_window(fs, &file, &config, &log_batch, scratch, sizeof scratch));
-            log_batch.count = 0;
+        upload.ticks[upload.count++] = tick;
+        if (window_due(&log_windows, 10, stamp.uptime_ms)) {
+            assert(!log_window(fs, &file, &config, &log_windows, scratch, sizeof scratch));
+            log_windows.count = 0;
         }
+        assert(window_push(&log_windows, 10, &tick));
     }
-    assert(events == 4 && upload.count == 30 && !log_batch.count);
+    if (log_windows.count)
+        assert(!log_window(fs, &file, &config, &log_windows, scratch, sizeof scratch));
+    upload.first_seq = 0;
+    assert(reads == 30 && events == 4 && upload.count == 30);
     assert(!window_due(&upload, 30, 29999) && window_due(&upload, 30, 30000));
     assert(!window_push(&upload, 30, &upload.ticks[0]));
     assert(!lfs_file_close(fs, &file));
@@ -160,7 +163,7 @@ static void run_cycle(lfs_t *fs)
     int close_err = lfs_file_close(fs, &file);
     assert(!close_err || close_err == LFS_ERR_NOSPC);
     Event event;
-    Stamp now = {30000, -1};
+    Stamp now = {270000, -1};
     assert(tracker_storage(&t, now, STORE_FULL, &event));
     assert(event.seq == 4 && event.kind == DISK_FULL);
     emit_event(&event);
@@ -232,12 +235,15 @@ static void virtual_day(void)
     assert(tracker_init(&tracker,config,0));
     for(unsigned i=0;i<86400;i++){
         Stamp stamp={1000ULL*i+(i*7)%20,-1};
-        assert(tracker_tick(&tracker,stamp,read_frame,&temp,&tick));
-        assert(tick.sample.seq==i);
-        reads+=tick.sample.reading==TEMP_VALID;
+        bool due=tracker_tick(&tracker,stamp,read_frame,&temp,&tick);
+        assert(due==(i%9==0));
+        if (due) {
+            assert(tick.sample.seq==i);
+            reads+=tick.sample.reading==TEMP_VALID;
+        }
         assert(!tracker_tick(&tracker,stamp,read_frame,&temp,&tick));
     }
-    assert(reads==28800 && tracker.next_seq==86400);
+    assert(reads==9600 && tracker.next_seq==86400);
 }
 
 int main(void)
