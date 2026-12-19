@@ -82,12 +82,6 @@ static void inputs(void)
     assert(tick.sample.seq == 18 && tick.sample.reading == TEMP_VALID);
     assert(tracker_tick(&t, (Stamp){36100, -1}, read_frame, &temp, &tick));
     assert(tick.sample.seq == 36 && tick.sample.reading == TEMP_VALID);
-    Window missing = {0};
-    assert(window_push(&missing, 10, &tick));
-    assert(window_due(&missing, 10, 40000) && missing.count == 1);
-    assert(tracker_tick(&t, (Stamp){45100, -1}, read_frame, &temp, &tick));
-    assert(!window_push(&missing, 10, &tick));
-    assert(missing.ticks[0].sample.seq == 36);
 }
 
 static char scratch[1024];
@@ -134,18 +128,16 @@ static void run_cycle(lfs_t *fs)
             emit_event(&tick.event);
         }
         upload.ticks[upload.count++] = tick;
-        if (window_due(&log_windows, 10, stamp.uptime_ms)) {
+        log_windows.ticks[log_windows.count++] = tick;
+        if (log_windows.count == 10) {
             assert(!log_window(fs, &file, &config, &log_windows, scratch, sizeof scratch));
             log_windows.count = 0;
         }
-        assert(window_push(&log_windows, 10, &tick));
     }
     if (log_windows.count)
         assert(!log_window(fs, &file, &config, &log_windows, scratch, sizeof scratch));
     upload.first_seq = 0;
     assert(reads == 30 && events == 4 && upload.count == 30);
-    assert(!window_due(&upload, 30, 29999) && window_due(&upload, 30, 30000));
-    assert(!window_push(&upload, 30, &upload.ticks[0]));
     assert(!lfs_file_close(fs, &file));
 
     const Sample *sample = &upload.ticks[0].sample;
@@ -196,36 +188,6 @@ static void read_back(lfs_t *fs)
     assert(!lfs_file_close(fs, &file));
 }
 
-static void fragments(void)
-{
-    FILE *packets = fopen("fragments.ndjson", "wb");
-    assert(packets);
-    size_t cursor = 0;
-    assert(!window_fragment(&upload, &config, &cursor, scratch, 64) && !cursor);
-    // 测试单条采样及其关联事件附近的各种容量边界（含恰好容纳）。
-    for (size_t cap = 0; cap < sizeof scratch; ++cap) {
-        size_t end = 0;
-        memset(scratch, '#', sizeof scratch);
-        size_t length = window_fragment(&upload, &config, &end, scratch, cap);
-        assert(scratch[cap] == '#');
-        if (length) {
-            assert(end && length < cap && scratch[length-1] == ']' && scratch[length] == 0);
-        } else {
-            assert(end == 0);
-        }
-    }
-    while (cursor < upload.count) {
-        size_t retry = cursor;
-        size_t bytes = window_fragment(&upload, &config, &cursor, scratch, sizeof scratch);
-        assert(bytes && cursor > retry && bytes == strlen(scratch));
-        char copy[sizeof scratch];
-        assert(window_fragment(&upload, &config, &retry, copy, bytes + 1) == bytes);
-        assert(cursor == retry && !strcmp(copy, scratch));
-        fprintf(packets, "%s\n", scratch);
-    }
-    assert(!fclose(packets));
-}
-
 static void virtual_day(void)
 {
     Tracker tracker;
@@ -272,7 +234,6 @@ int main(void)
     assert(!lfs_unmount(&first));
     assert(!lfs_mount(&second, &cfg));
     read_back(&second);
-    fragments();
     assert(!lfs_unmount(&second));
     assert(!lfs_rambd_destroy(&cfg));
     assert(!fclose(records));

@@ -16,7 +16,7 @@ static bool decode(const char *src, size_t len, uint8_t *dst)
         if (hi < 0 || lo < 0) return false;
         uint8_t value = (uint8_t)(16 * hi + lo);
         if (value < 32 || value == 127) return false;
-        if (dst) dst[i / 2] = value;
+        dst[i / 2] = value;
     }
     return true;
 }
@@ -39,9 +39,9 @@ bool wifi_decode(const char *line, size_t length, WifiCredentials *out)
     size_t password = end - 6 - ssid;
     if (ssid < 2 || ssid > 64 || password < 16 || password > 126 ||
         (ssid & 1) || (password & 1)) return false;
-    if (!decode(line + 5, ssid, NULL) || !decode(separator + 1, password, NULL)) return false;
-    memset(out, 0, sizeof(*out));
-    decode(line + 5, ssid, out->ssid);
-    decode(separator + 1, password, out->password);
+    WifiCredentials result = {0};
+    if (!decode(line + 5, ssid, result.ssid) ||
+        !decode(separator + 1, password, result.password)) return false;
+    *out = result;
     return true;
 }

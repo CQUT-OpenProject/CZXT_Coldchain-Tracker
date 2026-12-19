@@ -43,7 +43,6 @@ int volume_checkpoint(unsigned slot, Volume *data);
 
 int volume_open(void);
 int volume_load(unsigned slot, Volume *out);
-int volume_save(unsigned slot, Volume *data);
 int volume_retire(unsigned slot, const Volume *expected);
 int volume_close(void);
 int volume_finish_checkpoint(unsigned slot, Volume *data);

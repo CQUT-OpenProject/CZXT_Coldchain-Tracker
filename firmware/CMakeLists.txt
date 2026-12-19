@@ -11,7 +11,6 @@ set(SOURCES ${SOURCES}
     "${src}/core/inputs.c"
     "${src}/core/tracker.c"
     "${src}/core/records.c"
-    "${src}/core/windows.c"
     "${src}/board/board_inputs.c"
     "${src}/storage/flash_probe.c"
 )
