@@ -138,7 +138,7 @@ static void enqueue_tick(Tracker *t, const Tick *tick)
 {
     if (!logging) return;
     Stamp now = tick->sample.time;
-    if (window_due(&buffers[active], 10, now.uptime_ms - t->origin_ms)) {
+    if (buffers[active].count == 10) {
         // 已入队的缓冲区归写入任务所有，直到收到完成通知。
         if (pending || osal_msg_queue_write_copy(requests, &active, sizeof(active), 0) != 0) {
             stop_log(t, now, LFS_ERR_IO);
@@ -148,7 +148,9 @@ static void enqueue_tick(Tracker *t, const Tick *tick)
         active ^= 1;
         buffers[active].count = 0;
     }
-    if (!window_push(&buffers[active], 10, tick)) stop_log(t, now, LFS_ERR_INVAL);
+    if (buffers[active].count >= 10) stop_log(t, now, LFS_ERR_INVAL);
+    if (!buffers[active].count) buffers[active].first_seq = tick->sample.seq;
+    buffers[active].ticks[buffers[active].count++] = *tick;
 }
 #endif
 
@@ -213,13 +215,10 @@ static int acquisition(void *data)
             enqueue_tick(&tracker, &tick);
 #endif
             if (capture) {
-                if (s->seq < 10) {
-                    if (!window_push(&first, 10, &tick)) {
-                        capture = false;
-                        tracker.storage = STORE_ERROR;
-                        osal_printk("Coldchain: incomplete window\r\n");
-                    }
-                } else {
+                if (!first.count) first.first_seq = s->seq;
+                if (first.count < 10)
+                    first.ticks[first.count++] = tick;
+                if (first.count == 10) {
                     capture = false;
                     operation = "init";
                     storage_rc = bench_store(&bench, &first, &report);
