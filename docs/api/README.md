@@ -1,0 +1,72 @@
+# 冷链数据接口 v1
+
+本文定义设备记录与只读 HTTP 查询。四个只读路由已在 Worker 和 D1 实现。部署地址示例为 `https://<your-domain>`，只读查询公开可访问，仅用于不含敏感信息的课程诊断数据。[schema.json](schema.json) 使用 JSON Schema Draft 7，按 `#/definitions/<名称>` 引用各类型。[examples.json](examples.json) 按下表的名称存放完整请求参数和响应体，仅供开发与测试，禁止作为线上回退数据。
+
+## 查询
+
+统一使用 GET，路径前缀为 `/api/v1/devices/{deviceId}`，响应为 `application/json`。下表列出必填参数。Schema 中的查询对象合并了路径参数和解码后的查询参数，URL 中不重复传 deviceId。
+
+| 路径后缀   | 查询参数              | 参数示例       | 200 响应示例                               |
+| ---------- | --------------------- | -------------- | ------------------------------------------ |
+| `/latest`  | 无                    | `latestQuery`  | `latest`，设备最新时隙及同批次最近有效测温 |
+| `/batches` | 无                    | `batchesQuery` | `batches`，运输批次列表                    |
+| `/samples` | batchId、fromMs、toMs | `rangeQuery`   | `samples`，逐秒采样                        |
+| `/alerts`  | batchId、fromMs、toMs | `rangeQuery`   | `alerts`，温度和存储事件，含恢复           |
+
+例如，以下请求查询示例批次开始后的前 10 秒。返回对象见 examples.json 的 `samples`，其中每个 `items[].record` 也是一条设备采样示例。
+
+```http
+GET /api/v1/devices/demo-01/samples?batchId=trip-01&fromMs=1797465600000&toMs=1797465610000
+```
+
+- 时间窗口为 `[fromMs, toMs)`，必须满足 fromMs < toMs。按采样或事件发生时间筛选，跨边界的数据包先展开、去重再裁剪。未校时记录保留在存储中，不进入时间范围查询。不得用接收时间补齐缺口。
+- 批次按 startedAtMs 降序、batchId 升序，未知开始时间排末尾。status 为 active 或 closed，活动批次的 endedAtMs 为 null。采样与事件按 atMs、bootId、seq 或 eventSeq 升序，同一时间按标识区分。字符串按 ASCII 排序。
+- 三种列表可传 `limit`（默认 50，范围 1–200）和 `cursor`。首请求省略游标。续页沿用设备、路径和筛选条件，原样传回 nextCursor，从上一页末项的完整排序键之后读取。末页 nextCursor 为 null。迟到补传可能落在已读区间，刷新时从首页重新查询。
+- 已知设备暂无样本返回 `200 null`。有样本但本批次无有效温度时仅 lastValid 为 null。列表无匹配项返回 `200 {"items":[],"nextCursor":null}`。未知设备或不属于该设备的批次返回 404。
+- latest 取设备时间最新的时隙，不能因旧包重传而回退。同一启动内按 seq 判断先后，跨启动使用已校时的时间。无法比较的未校时记录不覆盖已校时状态，若全部未校时则选首次入库最晚的启动，再取最大 seq。lastValid 独立返回读数及其原始时间和来源。
+
+### 错误
+
+统一返回 `{"error":{"code":"INVALID_QUERY","message":"fromMs 必须小于 toMs"}}`。客户端按 code 分支，message 用于说明原因，不含内部异常或凭据。
+
+| HTTP | code           | 处理                                                           |
+| ---- | -------------- | -------------------------------------------------------------- |
+| 400  | INVALID_QUERY  | 修正缺失、未知、重复或格式错误的参数。数字只接受十进制非负整数 |
+| 400  | INVALID_CURSOR | 游标无效、过期或与筛选条件不匹配，清除后重新查询               |
+| 404  | NOT_FOUND      | 核实设备与批次                                                 |
+| 500  | INTERNAL_ERROR | 显示查询失败，保留原有数据                                     |
+| 503  | UNAVAILABLE    | 服务暂不可用，退避重试                                         |
+
+## 设备记录
+
+设备发送 `sample` 或 `event`。服务端将原记录放在 record 中，另加首次接收时间 receivedAtMs 和来源 source（iotda），分别形成 receivedSample 与 receivedEvent。重复投递保留原始标识、内容和首次接收时间。
+
+- deviceId、batchId、bootId、volumeId 分别标识设备、运输批次、启动和日志卷。标识使用 1–128 个 ASCII 字母、数字、下划线或连字符。每次启动产生新 bootId，卷标识不得复用。
+- atMs 为采样或事件发生时刻。所有绝对时间均为 UTC Unix 毫秒，null 表示无可信时刻。设备未校时时 atMs 必须为 null，仍记录启动以来的单调毫秒 uptimeMs。时间和序号均为非负安全整数。
+- 采样键为 (deviceId, batchId, bootId, seq)。seq 每秒递增，保留缺失时隙的序号间隔。door 为 open、closed 或 error。position 按路线生成，lat、lon 为十进制度，source 固定为 simulated，展示时标注“模拟位置”。
+- temperature.status 为 valid 时 valueC 是实测摄氏度。未到测温时间为 not_due，读取失败为 failed，两者的 valueC 均为 null。每 3 秒独立测温，每 10 秒落盘、30 秒上报，写入、上报和即时事件均不重置测温周期。
+- 每条采样记录当时的 lowC 和 highC，要求 lowC < highC。alarm 初始为 unknown，仅由新有效读数更新。低于下限为 low，高于上限为 high，含两端点的区间内为 normal。开门和测温失败均不改变上次判定。storage 为 ok、full 或 error。
+- 事件键为 (deviceId, bootId, eventSeq)，eventSeq 在一次启动内独立递增。状态变化立即上报，持续同一状态不重复触发。断线补传和周期包中的同一事件沿用原键与发生时间。
+- detail.kind 为 temperature_low、temperature_high 或 temperature_recovered 时，sampleSeq 指向同一次启动、同批次的有效样本，附带原读数与上下限。触发和恢复分别记录，用各自的 atMs 表达时间。storage_full 和 storage_recovered 指明受影响的卷，无需关联成功落盘的样本。
+
+## 本地验证
+
+在仓库根目录运行以下命令。
+
+```sh
+vp test
+vp exec wrangler d1 migrations apply DB --local
+vp run dev
+```
+
+测试使用独立的临时 D1，加载迁移并将协议示例逆序写入，验证查询、重复投递、事务回滚和异常数据处理。测试结束后销毁临时库。开发服务器使用单独的本地库，首次迁移后没有设备，查询返回 404。
+
+接入前需要在 devices 登记设备，在 batches 登记对应的运输批次。批次起止时间由批次管理方提供，不用首包时间推算。Worker 内部的 storeRecords 接收已认证的设备标识、原始记录数组和首次到达服务端的时间。同键异文会导致整次投递回滚，禁止据此确认日志卷。[IoTDA 回调](../../iotda/README.md)使用独立的签名入口。整卷确认采用下述独立消息。
+
+最新读数以每次启动内最大的可信采样时间对启动排序，时间相同时以首次入库顺序区分，同一启动内取最大序号。游标携带排序键和查询条件校验值，可改变页长，不能换设备、查询路径或时间范围。游标不承担访问控制。
+
+## 整卷确认
+
+- 持久化模式使用单个 QoS 1 PUBLISH 发送 `{"sealed":["<记录 JSON 原文>", "..."]}`。同卷 1–40 条，每条最长 768 个字符，不含换行。设备、批次、启动和卷号必须一致，样本序号和事件序号分别去重。禁止同时携带 records。正常卷包含同一组 30 个时隙中的样本及其温度事件，按样本在前、事件在后排列。即时温度事件沿用相同的卷号和事件序号。
+- Worker 校验设备与主题，解析并校验每条记录。在一次 D1 事务中写入所有记录。同键同文允许重试，同键异文使整卷回滚。按数组顺序用单个 LF 拼接解码后的记录原文，末尾不加 LF，保留小数尾零。确认值为 `CC1-` 加该 UTF-8 字节串 SHA-256 的 64 位小写十六进制摘要。单包方案没有缺片列表，遗漏、截断或重排会导致报文解析失败或确认摘要不匹配，设备重发整卷。
+- 设备每次连接订阅 `$oc/devices/{deviceId}/sys/messages/down`，只接受本设备主题中与待确认卷完全一致的确认值。超时 45 秒重发。确认后重新读盘比对整卷，以 LittleFS 原子重命名到 confirmed 持久化回收决定，随后删除。重启时清理 confirmed，其他待确认文件保留并重新投递。HTTP 成功、MQTT PUBACK 和其他卷的确认均不触发删除。

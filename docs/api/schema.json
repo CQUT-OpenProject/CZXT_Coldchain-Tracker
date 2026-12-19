@@ -1,0 +1,494 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "uint": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "cursor": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,512}$"
+    },
+    "temperature": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "const": "valid"
+            },
+            "valueC": {
+              "type": "number"
+            }
+          },
+          "required": ["status", "valueC"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "enum": ["not_due", "failed"]
+            },
+            "valueC": {
+              "type": "null"
+            }
+          },
+          "required": ["status", "valueC"]
+        }
+      ]
+    },
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {
+          "$ref": "#/definitions/id"
+        },
+        "batchId": {
+          "$ref": "#/definitions/id"
+        },
+        "bootId": {
+          "$ref": "#/definitions/id"
+        },
+        "volumeId": {
+          "$ref": "#/definitions/id"
+        },
+        "uptimeMs": {
+          "$ref": "#/definitions/uint"
+        },
+        "atMs": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/uint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "$ref": "#/definitions/uint"
+        },
+        "temperature": {
+          "$ref": "#/definitions/temperature"
+        },
+        "door": {
+          "enum": ["open", "closed", "error"]
+        },
+        "position": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "const": "simulated"
+            },
+            "lat": {
+              "type": "number",
+              "minimum": -90,
+              "maximum": 90
+            },
+            "lon": {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            }
+          },
+          "required": ["source", "lat", "lon"]
+        },
+        "lowC": {
+          "type": "number"
+        },
+        "highC": {
+          "type": "number"
+        },
+        "alarm": {
+          "enum": ["unknown", "normal", "low", "high"]
+        },
+        "storage": {
+          "enum": ["ok", "full", "error"]
+        }
+      },
+      "required": [
+        "deviceId",
+        "batchId",
+        "bootId",
+        "volumeId",
+        "uptimeMs",
+        "atMs",
+        "seq",
+        "temperature",
+        "door",
+        "position",
+        "lowC",
+        "highC",
+        "alarm",
+        "storage"
+      ]
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {
+          "$ref": "#/definitions/id"
+        },
+        "batchId": {
+          "$ref": "#/definitions/id"
+        },
+        "bootId": {
+          "$ref": "#/definitions/id"
+        },
+        "volumeId": {
+          "$ref": "#/definitions/id"
+        },
+        "uptimeMs": {
+          "$ref": "#/definitions/uint"
+        },
+        "atMs": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/uint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "eventSeq": {
+          "$ref": "#/definitions/uint"
+        },
+        "detail": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": ["temperature_low", "temperature_high", "temperature_recovered"]
+                },
+                "sampleSeq": {
+                  "$ref": "#/definitions/uint"
+                },
+                "valueC": {
+                  "type": "number"
+                },
+                "lowC": {
+                  "type": "number"
+                },
+                "highC": {
+                  "type": "number"
+                }
+              },
+              "required": ["kind", "sampleSeq", "valueC", "lowC", "highC"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": ["storage_full", "storage_recovered"]
+                }
+              },
+              "required": ["kind"]
+            }
+          ]
+        }
+      },
+      "required": [
+        "deviceId",
+        "batchId",
+        "bootId",
+        "volumeId",
+        "uptimeMs",
+        "atMs",
+        "eventSeq",
+        "detail"
+      ]
+    },
+    "receivedSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "$ref": "#/definitions/sample"
+        },
+        "receivedAtMs": {
+          "$ref": "#/definitions/uint"
+        },
+        "source": {
+          "const": "iotda"
+        }
+      },
+      "required": ["record", "receivedAtMs", "source"]
+    },
+    "receivedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "$ref": "#/definitions/event"
+        },
+        "receivedAtMs": {
+          "$ref": "#/definitions/uint"
+        },
+        "source": {
+          "const": "iotda"
+        }
+      },
+      "required": ["record", "receivedAtMs", "source"]
+    },
+    "batch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {
+          "$ref": "#/definitions/id"
+        },
+        "batchId": {
+          "$ref": "#/definitions/id"
+        },
+        "startedAtMs": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/uint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "endedAtMs": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/uint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": ["active", "closed"]
+        }
+      },
+      "required": ["deviceId", "batchId", "startedAtMs", "endedAtMs", "status"]
+    },
+    "latestQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {
+          "$ref": "#/definitions/id"
+        }
+      },
+      "required": ["deviceId"]
+    },
+    "batchesQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {
+          "$ref": "#/definitions/id"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "$ref": "#/definitions/cursor"
+        }
+      },
+      "required": ["deviceId"]
+    },
+    "rangeQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {
+          "$ref": "#/definitions/id"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "$ref": "#/definitions/cursor"
+        },
+        "batchId": {
+          "$ref": "#/definitions/id"
+        },
+        "fromMs": {
+          "$ref": "#/definitions/uint"
+        },
+        "toMs": {
+          "$ref": "#/definitions/uint"
+        }
+      },
+      "required": ["deviceId", "batchId", "fromMs", "toMs"]
+    },
+    "latest": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "latest": {
+              "$ref": "#/definitions/receivedSample"
+            },
+            "lastValid": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "bootId": {
+                      "$ref": "#/definitions/id"
+                    },
+                    "seq": {
+                      "$ref": "#/definitions/uint"
+                    },
+                    "atMs": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/uint"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "valueC": {
+                      "type": "number"
+                    },
+                    "receivedAtMs": {
+                      "$ref": "#/definitions/uint"
+                    },
+                    "source": {
+                      "const": "iotda"
+                    }
+                  },
+                  "required": ["bootId", "seq", "atMs", "valueC", "receivedAtMs", "source"]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["latest", "lastValid"]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "batches": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/definitions/batch"
+          }
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["items", "nextCursor"]
+    },
+    "samples": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/definitions/receivedSample"
+          }
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["items", "nextCursor"]
+    },
+    "alerts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/definitions/receivedEvent"
+          }
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["items", "nextCursor"]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "INVALID_QUERY",
+                "INVALID_CURSOR",
+                "NOT_FOUND",
+                "INTERNAL_ERROR",
+                "UNAVAILABLE"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": ["code", "message"]
+        }
+      },
+      "required": ["error"]
+    }
+  }
+}
