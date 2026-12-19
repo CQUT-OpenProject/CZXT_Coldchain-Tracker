@@ -109,7 +109,7 @@ vp run probe:firmware
 
 保存首次写入成功、复位启动及后续完整 30 秒的连续串口日志，运行 `vp exec node tests/firmware/bench.mjs build/bench.log --storage` 同时核对两次读回和重启后的采样时序。
 
-这项诊断只写一批，后续时隙只在串口输出。正常复位读回不能证明写入中断电时可以恢复。
+这项诊断只写一批，后续时隙只在串口输出。
 
 ## 诊断采样循环日志
 
@@ -126,7 +126,7 @@ vp run probe:firmware
 
 1. 在 macOS 或 Linux 上将 `firmware/config/.env.example` 复制为本机 `firmware/config/.env`，执行 `chmod 600 firmware/config/.env`。仅首次创建时复制，不覆盖已有配置。填写区分大小写的 `WIFI_SSID`（1–32 字节）和 `WIFI_PASSWORD`（8–63 字节）。每行按第一个等号分隔，不加引号。配网不需要 IoTDA 凭据。
 2. 关闭其他串口工具，将设备交还宿主机。用 Python 3 和实际串口路径执行 `WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware`。串口为 115200 8N1。只连接可信设备，握手和 CRC 用于确认协议与检测误码，串口传输没有加密。
-3. 收到 `ready` 后脚本才发送配置，板端按名称查找目标热点，输出信道、RSSI 和安全类型（2 为 WPA2-PSK，7 为 SAE，8 为 WPA2/WPA3 混合）。不尝试开放网络。取得 DHCP 租约后报告 `online`，此状态不代表已连通互联网或 IoTDA。
+3. 收到 `ready` 后脚本才发送配置，板端按名称查找目标热点，输出信道、RSSI 和安全类型（2 为 WPA2-PSK，7 为 SAE，8 为 WPA2/WPA3 混合）。不尝试开放网络。取得 DHCP 租约后报告 `online`。
 4. 断连后 Wi-Fi 任务独立重试，失败退避最长 16 秒，持续尝试。仅启用 Wi-Fi 或使用临时配网时，配置只在 RAM 中有效，重启后需再次配网。构建过程不读取本机配置。不要记录原始串口输入或分享本机配置。
 
 主机配网脚本测试运行 `python3 tests/firmware/provision_test.py`。测试使用临时配置和本地套接字，不读取真实密码。
@@ -143,7 +143,7 @@ COLDCHAIN_MQTT=1 COLDCHAIN_PERSIST=1 WS63_PORT=/dev/ttyUSB0 vp run wifi:firmware
 - 固定 SDK 的 NV 加密默认关闭，CRC 只检查误码。串口与板载存储均包含可恢复的长期凭据。保护板卡、调试接口和本地配置，勿分享 Flash 转储。改刷应用镜像仍保留该配置。设备丢失或转交前应轮换热点密码和设备密钥。
 - 上电后读取并校验保存的两帧，预留 4 秒串口配网窗口，无人操作则自动连接。更换热点时准备好新配置，在复位后立即重新执行持久配网命令。串口临时模式不会覆盖已保存配置。
 - 冷启动需要 DNS、NTP（UDP 123）和 IoTDA MQTT/TLS（TCP 8883）。设备依次尝试三个授时服务，核对响应来源请求标识、模式、层级和时间范围。普通 NTP 未认证。校时成功后生成新的随机启动标识，按 UTC 小时派生 MQTT 密码。重连沿用同一启动标识和单调时钟，每次会话重新签名。TLS 验证证书及主机名。
-- 断网时采样与循环日志继续。校时前的采样不进入云端队列，校时后队列容量仍有限，长时间离线可能丢样。恢复连接不等于完整补传。
+- 断网时采样与循环日志继续。校时前的采样不进入云端队列，校时后队列容量仍有限，长时间离线可能丢样。
 
 ## IoTDA 真机诊断（临时配置）
 
@@ -160,7 +160,7 @@ COLDCHAIN_MQTT=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 - 配网前核实主机 UTC。脚本生成随机启动标识并按 UTC 小时派生 MQTT 密码，通过串口先发送 CCI1 配置，再进行 CCW1 配网。串口未加密，需要可信物理连接。设备长期密钥不下发，派生密码也不能公开。设备只在 RAM 保存本次配置。重启或跨小时重连被拒时，复位并重新配网。
 - 板端以串口接收时间锚定单调时钟，使用系统时间校验证书有效期。TLS 连接校验主机名和 GlobalSign Root R3 信任链。固定 SDK 的 WS63 硬件适配层默认取消 ECDHE-RSA，MQTT 构建只在容器内移除这条禁用指令并开启证书时间检查，限定 P-256 与 AES-GCM，检查最终 ELF 中包含目标套件。根证书来自系统信任库，更新前核对[签发方证书](https://support.globalsign.com/ca-certificates/root-certificates/globalsign-root-certificates)及实际接入域名的证书链。
 - MQTT 独立任务按 QoS 1 发布采样，每 30 条一组。即时事件单独发送。校时前的存储事件保留空时间，可按启动标识在 D1 核对。未启用 `COLDCHAIN_DURABLE=1` 的诊断配置将本次启动标识同时用作临时卷标识，不对应 Flash 中的历史批次；60 条采样和 8 条事件的 RAM 队列满时报告丢弃，无持久化补传或整卷确认。
-- 将配网脚本输出保存为 `provision.log`，配网完成后只收集以 Coldchain 开头的串口状态行至同目录 `mqtt.log`，至少保留连续 90 秒。使用 `vp exec node tests/firmware/bench.mjs 路径/mqtt.log` 核对时隙，再使用 `vp exec node tests/firmware/mqtt.mjs 路径` 对比当前启动的整组记录与 HTTPS 查询结果。云端可能存在积压，PUBACK 不代表入库成功。
+- 将配网完成后以 `Coldchain` 开头的串口状态行保存为 `mqtt.log`（至少连续 90 秒），使用 `vp exec node tests/firmware/bench.mjs 路径/mqtt.log` 核对时隙；云端入库情况通过 HTTPS 查询接口核对，PUBACK 不代表入库成功。
 
 ## 真实传感器 GPIO 接线与检查
 
