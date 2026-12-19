@@ -14,9 +14,11 @@ test('四类查询的参数和响应符合 v1 格式', () => {
     'latestQuery',
     'batchesQuery',
     'rangeQuery',
+    'analysisQuery',
     'latest',
     'batches',
     'samples',
+    'analysis',
     'alerts',
     'error'
   ] as const) {

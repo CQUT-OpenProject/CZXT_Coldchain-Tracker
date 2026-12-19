@@ -57,6 +57,12 @@
     "fromMs": 1797465600000,
     "toMs": 1797465610000
   },
+  "analysisQuery": {
+    "deviceId": "demo-01",
+    "batchId": "trip-01",
+    "fromMs": 1797465600000,
+    "toMs": 1797465610000
+  },
   "samples": {
     "items": [
       {
@@ -237,6 +243,78 @@
       }
     ],
     "nextCursor": null
+  },
+  "analysis": {
+    "stats": {
+      "count": 2,
+      "low": 0,
+      "normal": 1,
+      "high": 1,
+      "failed": 1,
+      "min": 8,
+      "max": 9,
+      "mean": 8.5
+    },
+    "series": [
+      {
+        "atMs": 1797465600000,
+        "valueC": 9
+      },
+      {
+        "atMs": 1797465603000,
+        "valueC": null
+      },
+      {
+        "atMs": 1797465606000,
+        "valueC": 8
+      }
+    ],
+    "recent": [
+      {
+        "record": {
+          "deviceId": "demo-01",
+          "batchId": "trip-01",
+          "bootId": "boot-01",
+          "volumeId": "vol-01",
+          "uptimeMs": 7000,
+          "atMs": 1797465607000,
+          "seq": 7,
+          "temperature": {
+            "status": "not_due",
+            "valueC": null
+          },
+          "door": "closed",
+          "lowC": 2,
+          "highC": 8,
+          "alarm": "normal",
+          "storage": "ok"
+        },
+        "receivedAtMs": 1797465630000,
+        "source": "iotda"
+      },
+      {
+        "record": {
+          "deviceId": "demo-01",
+          "batchId": "trip-01",
+          "bootId": "boot-01",
+          "volumeId": "vol-01",
+          "uptimeMs": 6000,
+          "atMs": 1797465606000,
+          "seq": 6,
+          "temperature": {
+            "status": "valid",
+            "valueC": 8
+          },
+          "door": "closed",
+          "lowC": 2,
+          "highC": 8,
+          "alarm": "normal",
+          "storage": "ok"
+        },
+        "receivedAtMs": 1797465630000,
+        "source": "iotda"
+      }
+    ]
   },
   "alerts": {
     "items": [
