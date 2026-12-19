@@ -32,19 +32,18 @@ import {
   theme
 } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { reportStatus } from './reportStatus'
-import { temperatureSeries, temperatureStats } from './temperature'
 import './style.css'
 
 import {
   api,
   readOverview,
+  type Analysis,
   type Temperature,
   type Batch,
   type LatestResponse,
-  type SampleRecord,
   type EventRecord,
   type Received
 } from './api'
@@ -55,6 +54,11 @@ const { Text, Title } = Typography
 const TemperatureChart = lazy(() => import('./TemperatureChart'))
 
 const refreshMs = 10_000
+const emptyAnalysis: Analysis = {
+  stats: { count: 0, low: 0, normal: 0, high: 0, failed: 0, min: null, max: null, mean: null },
+  series: [],
+  recent: []
+}
 const fontFamily = 'system-ui, "Microsoft YaHei", sans-serif'
 
 function usePrefersDark() {
@@ -135,7 +139,7 @@ function App() {
   const [latest, setLatest] = useState<LatestResponse>(null)
   const [batches, setBatches] = useState<Batch[]>([])
   const [selectedBatch, setSelectedBatch] = useState('')
-  const [samples, setSamples] = useState<Array<Received<SampleRecord>>>([])
+  const [analysis, setAnalysis] = useState<Analysis>(emptyAnalysis)
   const [alerts, setAlerts] = useState<Array<Received<EventRecord>>>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -159,7 +163,7 @@ function App() {
       if (signal.aborted) return
       setLatest(data.latest)
       setBatches(data.batches)
-      setSamples(data.samples)
+      setAnalysis(data.analysis)
       setAlerts(data.alerts)
       setWindowEnd(data.windowEnd)
       setUpdatedAt(Date.now())
@@ -221,8 +225,7 @@ function App() {
   const latestValid = record?.temperature.status === 'valid'
   const displayedTemperature =
     record?.temperature.status === 'valid' ? record.temperature.valueC : latest?.lastValid?.valueC
-  const chartData = useMemo(() => temperatureSeries(samples.map((item) => item.record)), [samples])
-  const stats = useMemo(() => temperatureStats(samples.map((item) => item.record)), [samples])
+  const { series: chartData, stats, recent: samples } = analysis
 
   const eventNames: Record<EventRecord['detail']['kind'], string> = {
     temperature_low: '低温告警',
@@ -318,7 +321,7 @@ function App() {
                   placeholder="选择运输批次"
                   loading={loading && batches.length === 0}
                   onChange={(value) => {
-                    setSamples([])
+                    setAnalysis(emptyAnalysis)
                     setAlerts([])
                     setShowAllAlerts(false)
                     setLoading(true)
@@ -505,7 +508,7 @@ function App() {
                       onChange={(value) => {
                         setLoading(true)
                         setWindowEnd(0)
-                        setSamples([])
+                        setAnalysis(emptyAnalysis)
                         setMinutes(value)
                       }}
                       options={[3, 10, 30].map((value) => ({ value, label: `近 ${value} 分钟` }))}

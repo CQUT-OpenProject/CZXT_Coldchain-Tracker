@@ -43,6 +43,22 @@ const event = z.strictObject({
 const metadata = { receivedAtMs: uint, source: z.literal('iotda') }
 const received = z.strictObject({ ...metadata, record: sample })
 const alert = z.strictObject({ ...metadata, record: event })
+const analysisStats = z.strictObject({
+  count: uint,
+  low: uint,
+  normal: uint,
+  high: uint,
+  failed: uint,
+  min: z.number().nullable(),
+  max: z.number().nullable(),
+  mean: z.number().nullable()
+})
+const trendPoint = z.strictObject({ atMs: uint, valueC: z.number().nullable() })
+const analysis = z.strictObject({
+  stats: analysisStats,
+  series: z.array(trendPoint),
+  recent: z.array(received)
+})
 const latest = z
   .strictObject({
     latest: received,
@@ -83,6 +99,7 @@ export type SampleRecord = z.infer<typeof sample>
 export type EventRecord = z.infer<typeof event>
 export type Temperature = SampleRecord['temperature']
 export type Received<T> = { record: T; receivedAtMs: number; source: 'iotda' }
+export type Analysis = z.infer<typeof analysis>
 
 export class ApiError extends Error {}
 
@@ -155,31 +172,50 @@ export async function readOverview(selection: string, minutes: number, signal: A
     batches.find((b) => b.status === 'active') ??
     batches[0]
   if (!selected)
-    return { batches, latest: null, samples: [], alerts: [], windowEnd: 0, selected: '' }
+    return {
+      batches,
+      latest: null,
+      analysis: {
+        stats: {
+          count: 0,
+          low: 0,
+          normal: 0,
+          high: 0,
+          failed: 0,
+          min: null,
+          max: null,
+          mean: null
+        },
+        series: [],
+        recent: []
+      },
+      alerts: [],
+      windowEnd: 0,
+      selected: ''
+    }
   const batchId = selected.batchId
   const current = await request('/latest?batchId=' + batchId, latest, signal)
   const windowEnd = selected.endedAtMs ?? Date.now()
-  const range =
+  const query =
     '?batchId=' +
     batchId +
     '&fromMs=' +
     Math.max(0, windowEnd + 1 - minutes * 60000) +
     '&toMs=' +
-    (windowEnd + 1) +
-    '&limit=200'
-  const [samples, alerts] = await Promise.all([
-    pages('/samples' + range, received, signal),
-    pages('/alerts' + range, alert, signal)
+    (windowEnd + 1)
+  const [summary, alerts] = await Promise.all([
+    request('/analysis' + query, analysis, signal),
+    pages('/alerts' + query + '&limit=200', alert, signal)
   ])
   if (
     (current && current.latest.record.batchId !== batchId) ||
-    [...samples, ...alerts].some((r) => r.record.batchId !== batchId)
+    [...summary.recent, ...alerts].some((r) => r.record.batchId !== batchId)
   )
     throw new Error('批次不匹配')
   return {
     batches,
     latest: current,
-    samples: samples.reverse(),
+    analysis: summary,
     alerts: alerts.reverse(),
     windowEnd,
     selected: batchId
