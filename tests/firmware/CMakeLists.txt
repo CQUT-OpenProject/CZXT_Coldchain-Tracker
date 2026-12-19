@@ -5,10 +5,15 @@ FetchContent_Declare(littlefs
     URL https://codeload.github.com/littlefs-project/littlefs/tar.gz/refs/tags/v2.11.3
     URL_HASH SHA256=15521be8aaed133c453e7337714e029a9f62480ab41f59c4ba5d18297a076207)
 FetchContent_MakeAvailable(littlefs)
+set(ram_driver ${littlefs_SOURCE_DIR}/bd/lfs_rambd.c)
+if(SDK_LFS)
+    # SDK 只带 RAM 驱动头文件，块设备实现使用固定版本上游测试驱动。
+    set(littlefs_SOURCE_DIR ${SDK_LFS})
+endif()
 add_library(ramfs STATIC
     ${littlefs_SOURCE_DIR}/lfs.c
     ${littlefs_SOURCE_DIR}/lfs_util.c
-    ${littlefs_SOURCE_DIR}/bd/lfs_rambd.c)
+    ${ram_driver})
 target_include_directories(ramfs PUBLIC ${littlefs_SOURCE_DIR})
 set(src ../../firmware/src)
 set(inc ${src}/core ${src}/board ${src}/storage ${src}/net)

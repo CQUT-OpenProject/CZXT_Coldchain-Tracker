@@ -32,3 +32,13 @@ size_t mqtt_seal(uint8_t *dst, size_t cap, const Volume *v, uint16_t id,
 bool mqtt_receipt(const uint8_t *body, size_t n, const char *device, const char receipt[69]);
 Storage cloud_storage(void);
 void cloud_tick(const Tick *tick);
+
+typedef struct {
+    Trip next;
+    char session[17];
+    uint64_t expires;
+} Control;
+bool mqtt_control(const uint8_t *body, size_t n, const char *device, const char *session,
+                  const Trip *current, uint64_t now, Control *out);
+size_t mqtt_state(uint8_t *dst, size_t cap, const char *device, uint16_t id, const char *session,
+                  const Trip *current, uint64_t now, bool writable);
