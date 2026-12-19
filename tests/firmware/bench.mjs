@@ -4,8 +4,7 @@ import { readFileSync } from 'node:fs'
 const path = process.argv[2]
 assert(path, 'Pass a serial capture file')
 const lines = readFileSync(path, 'utf8').split(/\r?\n/)
-const sample =
-  /Coldchain: seq=(\d+) elapsed_ms=(\d+) temp=(\w+) door=error simulated_e6=(-?\d+),(-?\d+)\s*$/
+const sample = /Coldchain: seq=(\d+) elapsed_ms=(\d+) temp=(\w+) door=error\s*$/
 if (process.argv.includes('--rotate')) {
   let previous
   let changes = 0
@@ -96,14 +95,11 @@ for (const line of lines.slice(start)) {
   }
   const match = sample.exec(line)
   assert(match, `Invalid diagnostic at slot ${count}`)
-  const [, seq, ms, status, lat, lon] = match
+  const [, seq, ms, status] = match
   const expected = first + count
-  const step = 60 - Math.abs((expected % 120) - 60)
   assert.equal(Number(seq), expected)
   assert.equal(Math.floor(Number(ms) / 1000), expected)
   assert.equal(status, count % 3 === 0 ? 'failed' : 'not_due')
-  assert.equal(Number(lat), 22300000 + step * 30)
-  assert.equal(Number(lon), 114100000 + step * 60)
   maxDelay = Math.max(maxDelay, Number(ms) - expected * 1000)
   count++
 }

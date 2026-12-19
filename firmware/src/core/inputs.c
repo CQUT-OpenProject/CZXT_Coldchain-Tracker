@@ -27,14 +27,3 @@ void tracker_opto(Tracker *t, uint64_t now_ms, int level)
         t->door = state;
     }
 }
-
-// 模拟往返路线（单程 1 分钟），不得根据传感器推断位置。
-void route_position(uint64_t elapsed_ms, int *lat_e6, int *lon_e6)
-{
-    int step = (int)((elapsed_ms / 1000) % 120);
-    if (step > 60) {
-        step = 120 - step;
-    }
-    *lat_e6 = 22300000 + step * 30;
-    *lon_e6 = 114100000 + step * 60;
-}

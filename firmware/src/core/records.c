@@ -41,10 +41,8 @@ size_t sample_json(const Config *c, const Sample *s, char *dst, size_t size)
     }
     int n = snprintf(dst + pos, size - pos,
         "\"seq\":%" PRIu64 ",\"temperature\":{\"status\":\"%s\",\"valueC\":%s},"
-        "\"door\":\"%s\",\"position\":{\"source\":\"simulated\",\"lat\":%d.%06d,\"lon\":%d.%06d},"
-        "\"lowC\":%s,\"highC\":%s,\"alarm\":\"%s\",\"storage\":\"%s\"}",
+        "\"door\":\"%s\",\"lowC\":%s,\"highC\":%s,\"alarm\":\"%s\",\"storage\":\"%s\"}",
         s->seq, reading[s->reading], value, door[s->door],
-        s->lat_e6 / 1000000, s->lat_e6 % 1000000, s->lon_e6 / 1000000, s->lon_e6 % 1000000,
         low, high, alarm[s->alarm], storage[s->storage]);
     return n > 0 && (size_t)n < size - pos ? pos + (size_t)n : 0;
 }
