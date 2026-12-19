@@ -33,13 +33,7 @@ bool board_inputs_init(void)
     uapi_pin_init();
     uapi_gpio_init();
     // DHT DATA 启用内部上拉作为兜底；裸传感器仍需保留外部上拉。光耦模块自行驱动 OUT 引脚。
-    if (uapi_pin_set_mode(DHT11_PIN, PIN_MODE_0) != ERRCODE_SUCC ||
-        uapi_pin_set_pull(DHT11_PIN, PIN_PULL_TYPE_UP) != ERRCODE_SUCC ||
-        uapi_gpio_set_dir(DHT11_PIN, GPIO_DIRECTION_INPUT) != ERRCODE_SUCC ||
-        !input_pin(OPTO_PIN, PIN_PULL_TYPE_DISABLE)) {
-        return false;
-    }
-    return true;
+    return input_pin(DHT11_PIN, PIN_PULL_TYPE_UP) && input_pin(OPTO_PIN, PIN_PULL_TYPE_DISABLE);
 }
 
 static bool wait_level(pin_t pin, gpio_level_t expected)
@@ -54,8 +48,6 @@ static bool wait_level(pin_t pin, gpio_level_t expected)
 bool board_read_dht11(void *context, uint8_t frame[5])
 {
     (void)context;
-    if (!frame) return false;
-    for (unsigned i = 0; i < 5; ++i) frame[i] = 0;
     if (uapi_gpio_set_dir(DHT11_PIN, GPIO_DIRECTION_OUTPUT) != ERRCODE_SUCC ||
         uapi_gpio_set_val(DHT11_PIN, GPIO_LEVEL_LOW) != ERRCODE_SUCC) {
         return false;

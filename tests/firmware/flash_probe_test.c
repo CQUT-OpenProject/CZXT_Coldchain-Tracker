@@ -187,8 +187,9 @@ static void storage(void)
     assert(!volume_open());
     for (unsigned i = 0; i < LOG_CAPACITY; ++i) {
         v.samples[0].seq = i;
-        assert(!volume_save(i, &v));
-        assert(volume_save(i, &v) == LFS_ERR_EXIST);
+        assert(!volume_checkpoint(i, &v));
+        assert(!volume_finish_checkpoint(i, &v));
+        assert(volume_checkpoint(i, &v) == LFS_ERR_EXIST);
     }
     assert(!volume_close() && !volume_open());
     assert(!volume_load(0, &loaded) && loaded.samples[0].seq == 0);
@@ -228,7 +229,9 @@ static void storage(void)
         memcpy(flash, baseline, sizeof(flash));
         assert(!volume_open());
         fail_at = mutations + cut;
-        int saved = volume_save(0, &v);
+        int saved = volume_checkpoint(0, &v);
+        if (!saved)
+            saved = volume_finish_checkpoint(0, &v);
         fail_at = UINT32_MAX;
         assert(!volume_close() && !volume_open());
         for (unsigned i = 1; i < LOG_CAPACITY; ++i)
@@ -276,14 +279,15 @@ static void storage(void)
     assert(!volume_close() && !volume_open());
     assert(!trip_load(&current) && current.version == 2);
     assert(!volume_load(0, &loaded) && loaded.count == 20 && loaded.samples[0].seq == 123);
-    assert(volume_save(0, &v) == LFS_ERR_EXIST);
+    assert(volume_checkpoint(0, &v) == LFS_ERR_EXIST);
     assert(!volume_retire(0, &loaded));
     v.count = 10;
     assert(!volume_checkpoint(0, &v));
     v.count = 20;
     assert(!volume_checkpoint(0, &v));
     v.count = 30;
-    assert(!volume_save(0, &v));
+    assert(!volume_checkpoint(0, &v));
+    assert(!volume_finish_checkpoint(0, &v));
     assert(volume_retire(0, &old_volume) == LFS_ERR_INVAL);
     assert(!volume_load(0, &loaded) && loaded.samples[0].seq == 123);
     // 模拟原子确认重命名完成后、删除前的失败。

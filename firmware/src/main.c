@@ -148,7 +148,6 @@ static void enqueue_tick(Tracker *t, const Tick *tick)
         active ^= 1;
         buffers[active].count = 0;
     }
-    if (buffers[active].count >= 10) stop_log(t, now, LFS_ERR_INVAL);
     if (!buffers[active].count) buffers[active].first_seq = tick->sample.seq;
     buffers[active].ticks[buffers[active].count++] = *tick;
 }
@@ -216,8 +215,7 @@ static int acquisition(void *data)
 #endif
             if (capture) {
                 if (!first.count) first.first_seq = s->seq;
-                if (first.count < 10)
-                    first.ticks[first.count++] = tick;
+                first.ticks[first.count++] = tick;
                 if (first.count == 10) {
                     capture = false;
                     operation = "init";
