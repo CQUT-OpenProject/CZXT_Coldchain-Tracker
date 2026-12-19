@@ -19,7 +19,7 @@ Worker 按[平台推送鉴权](https://support.huaweicloud.com/intl/en-us/userma
 
 本机开发在忽略的 `.dev.vars` 设置 `IOTDA_API_ENDPOINT`（实例的 HTTPS 应用侧地址，不含路径）、`IOTDA_PROJECT_ID`（32 位项目 ID）、`IOTDA_ACCESS_KEY` 和 `IOTDA_SECRET_KEY`（仅允许目标设备消息下发的 IAM 身份）。线上用同名 Worker Secrets。已有的 IOTDA_PUSH_TOKEN 继续用于上行验签。不要复用设备密钥。
 
-Worker 在 D1 提交后签名调用[消息下发](https://support.huaweicloud.com/usermanual-Iothub/iot_01_0331.html)。配置缺失或下发返回非成功状态时封卷请求返回 503，网络异常返回 500，已入库记录保留。重复投递重新下发同一确认。线上下行仍需验证实例地址、IAM 权限、消息大小和订阅回执。
+Worker 在 D1 提交后签名调用[消息下发](https://support.huaweicloud.com/usermanual-Iothub/iot_01_0331.html)。北京四标准版实例使用 `V11-HMAC-SHA256` 衍生签名（按域名自动切换），`fetch` 使用 `redirect: 'manual'` 避免 Workers 运行时拒绝 `redirect: 'error'`。配置缺失或下发返回非成功状态时封卷请求返回 503，网络异常返回 500，已入库记录保留。重复投递重新下发同一确认。线上已验证整卷确认下发与设备回执回收闭环。
 
 管理凭据只放 Worker Secrets，禁止放入设备、网页、APK 或版本库。
 
