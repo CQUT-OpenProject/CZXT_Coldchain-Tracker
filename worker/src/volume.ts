@@ -14,7 +14,7 @@ async function sha(value: string) {
   return hex(await crypto.subtle.digest('SHA-256', utf8.encode(value)))
 }
 
-// One sealed volume is one atomic D1 delivery. Preserve the original decimal spelling.
+// 每个封存卷对应一次原子 D1 写入，保留原始小数书写形式。
 export async function decodeVolume(lines: unknown) {
   if (!Array.isArray(lines) || !lines.length || lines.length > 40)
     throw new InvalidRecord('volume size')

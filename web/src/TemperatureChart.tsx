@@ -53,7 +53,7 @@ export default function TemperatureChart({
   startMs: number
   endMs: number
 }) {
-  // Calculate in tenths so adjacent tick labels stay distinct after rounding.
+  // 按 0.1 度整数计算刻度，避免四舍五入后相邻标签重复。
   const tenths = data.flatMap(({ valueC }) => (valueC == null ? [] : [Math.round(valueC * 10)]))
   const min = tenths.length ? Math.min(...tenths) : 0
   const max = tenths.length ? Math.max(...tenths) : 0

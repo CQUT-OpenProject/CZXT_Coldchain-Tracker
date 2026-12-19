@@ -202,7 +202,7 @@ static void fragments(void)
     assert(packets);
     size_t cursor = 0;
     assert(!window_fragment(&upload, &config, &cursor, scratch, 64) && !cursor);
-    // Try every capacity around a sample + its event, including an exact fit.
+    // 测试单条采样及其关联事件附近的各种容量边界（含恰好容纳）。
     for (size_t cap = 0; cap < sizeof scratch; ++cap) {
         size_t end = 0;
         memset(scratch, '#', sizeof scratch);
@@ -244,7 +244,7 @@ int main(void)
     };
     assert(!lfs_rambd_create(&cfg, &geometry));
     lfs_t first, second;
-    // Only this newly allocated test RAM disk is ever formatted.
+    // 仅允许格式化这个新建的测试 RAM 盘。
     assert(!lfs_format(&first, &cfg));
     assert(!lfs_mount(&first, &cfg));
     run_cycle(&first);

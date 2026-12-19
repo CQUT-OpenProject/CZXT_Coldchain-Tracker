@@ -14,7 +14,7 @@ export function temperatureSeries(samples: Reading[]) {
   for (const sample of samples.toSorted((a, b) => (a.atMs ?? 0) - (b.atMs ?? 0))) {
     const { atMs, temperature } = sample
     if (atMs == null || temperature.status !== 'valid' || temperature.valueC == null) continue
-    // Nominal readings are three seconds apart. Don't bridge a missed reading or restart.
+    // 标称测温间隔为 3 秒；缺失读数或重启断点之间不连线。
     if (
       previous?.atMs != null &&
       (atMs - previous.atMs > 4500 || previous.bootId !== sample.bootId)
