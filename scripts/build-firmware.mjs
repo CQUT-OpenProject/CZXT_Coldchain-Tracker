@@ -11,9 +11,13 @@ if (!['build', 'plan', 'probe', 'flash'].includes(mode) || process.argv.length >
   throw new Error('Expected build, plan, probe or flash')
 }
 const port = process.env.WS63_PORT
+const baud = process.env.WS63_BAUD ?? '1000000'
 const device = mode === 'flash' || mode === 'probe'
 if (device && !/^\/dev\/tty(?:USB|ACM)\d+$/.test(port ?? '')) {
   throw new Error('Set WS63_PORT to a Linux serial port such as /dev/ttyUSB0')
+}
+if (!/^\d+$/.test(baud) || Number(baud) <= 0 || Number(baud) > 4000000) {
+  throw new Error('WS63_BAUD must be an integer between 1 and 4000000')
 }
 const image = mode === 'build' ? 'coldchain-ws63:sdk' : 'coldchain-ws63:local'
 const platform = 'linux/amd64'
@@ -62,10 +66,12 @@ const runtime = [
   ...(mqtt ? ['-e', 'COLDCHAIN_MQTT=1'] : []),
   ...(mqtt || process.env.COLDCHAIN_WIFI === '1' ? ['-e', 'COLDCHAIN_WIFI=1'] : []),
   ...(logging ? ['-e', 'COLDCHAIN_LOG_BATCHES=1'] : []),
+  '-e',
+  `WS63_BAUD=${baud}`,
   ...(device ? ['--device', port + ':/dev/ttyUSB0'] : [])
 ]
 if (mode === 'probe') {
-  run('docker', ...runtime, '--entrypoint', 'ws63flash', image, 'probe', '/dev/ttyUSB0')
+  run('docker', ...runtime, '--entrypoint', 'ws63flash', image, 'probe', '--baud', baud, '/dev/ttyUSB0')
   process.exit(0)
 }
 const boardLocal = resolve('firmware/config/board.local.h')

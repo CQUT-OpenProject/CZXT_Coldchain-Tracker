@@ -52,3 +52,9 @@ for (const line of sealed) {
   const type = 'eventSeq' in record ? 'event' : 'sample'
   assert(ajv.validate('v1#/definitions/' + type, record), ajv.errorsText())
 }
+
+const { state } = JSON.parse(readFileSync('build/host/state.json', 'utf8'))
+assert(ajv.validate('v1#/definitions/deviceReport', state), ajv.errorsText())
+assert.equal(state.batchId, 'A')
+assert.equal(state.version, 1)
+assert(sealed.every((line) => JSON.parse(line).batchId === state.batchId))

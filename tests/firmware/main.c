@@ -223,8 +223,26 @@ static void fragments(void)
     assert(!fclose(packets));
 }
 
+static void virtual_day(void)
+{
+    Tracker tracker;
+    Tick tick;
+    int temp=50;
+    unsigned reads=0;
+    assert(tracker_init(&tracker,config,0));
+    for(unsigned i=0;i<86400;i++){
+        Stamp stamp={1000ULL*i+(i*7)%20,-1};
+        assert(tracker_tick(&tracker,stamp,read_frame,&temp,&tick));
+        assert(tick.sample.seq==i);
+        reads+=tick.sample.reading==TEMP_VALID;
+        assert(!tracker_tick(&tracker,stamp,read_frame,&temp,&tick));
+    }
+    assert(reads==28800 && tracker.next_seq==86400);
+}
+
 int main(void)
 {
+    virtual_day();
     inputs();
     disconnected_cycle();
     records = fopen("records.ndjson", "wb");

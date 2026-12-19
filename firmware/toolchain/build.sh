@@ -54,6 +54,15 @@ case "${1:-build}" in
   *) exit 2 ;;
 esac
 
+# BurnTool_H3863's saved WS63 profile uses 1,000,000 baud.  Keep that
+# throughput by default; set WS63_BAUD=115200 when using a board or adapter
+# that cannot sustain the faster rate.
+baud="${WS63_BAUD:-1000000}"
+if [[ ! $baud =~ ^[0-9]+$ ]] || (( baud <= 0 || baud > 4000000 )); then
+  echo "WS63_BAUD must be an integer between 1 and 4000000" >&2
+  exit 2
+fi
+
 # SDK 08d28809 param_sector.json：imageA 占用 Flash 偏移 [0x30000,0x270000)。
 # 固件包使用绝对地址，Flash 映射基址为 0x200000。
 cat > /tmp/app.conf <<'LAYOUT'
@@ -63,7 +72,7 @@ protect=0x470000:0x190000
 LAYOUT
 args=("$pkg" "${target}-sign.bin" --layout /tmp/app.conf)
 cd /sdk
-ws63flash flash --dry-run "${args[@]}" --json > /out/plan.json
+ws63flash flash --dry-run --baud "$baud" "${args[@]}" --json > /out/plan.json
 python3 - <<'PY'
 import json
 with open('/out/plan.json') as stream:
@@ -73,5 +82,5 @@ if len(plan) != 1 or plan[0]['address'] != 0x230000 or not plan[0]['erase_size']
 PY
 cat /out/plan.json
 if [[ $1 == flash ]]; then
-  ws63flash flash /dev/ttyUSB0 "${args[@]}"
+  ws63flash flash --baud "$baud" /dev/ttyUSB0 "${args[@]}"
 fi

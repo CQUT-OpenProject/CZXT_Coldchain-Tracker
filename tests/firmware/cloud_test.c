@@ -13,12 +13,52 @@ static size_t check(const uint8_t *data, size_t size, unsigned type)
     return start;
 }
 
-static bool capture_lines(const uint8_t *data,size_t size,char *receipt)
+static bool measure(const uint8_t *data, size_t size, char *receipt)
 {
-    FILE *f=fopen("sealed.ndjson","wb");
-    assert(f && fwrite(data,1,size,f)==size && !fclose(f));
-    memset(receipt,'a',68);
-    receipt[68]=0;
+    (void)data;
+    (void)receipt;
+    return size > 0;
+}
+
+static void maximum_packet(void)
+{
+    static uint8_t packet[24000];
+    Volume v = {.count = 30, .events = 10, .low10 = 20, .high10 = 80};
+    memset(v.device, 'd', 64);
+    memset(v.boot, 'a', 16);
+    memset(v.volume, 'v', 47);
+    memset(v.batch, 'B', 24);
+    for (unsigned i = 0; i < 30; i++) {
+        v.samples[i] = (Sample){.seq = 9007199254740900ULL + i,
+                                .time = {9007199254740991ULL, 2100000000000LL},
+                                .reading = TEMP_VALID,
+                                .temp10 = 500,
+                                .alarm = ALARM_HIGH,
+                                .door = DOOR_CLOSED,
+                                .storage = STORE_ERROR};
+    }
+    for (unsigned i = 0; i < 10; i++) {
+        v.alerts[i] = (Event){.time = v.samples[3 * i].time,
+                              .seq = 9007199254740900ULL + i,
+                              .sample_seq = v.samples[3 * i].seq,
+                              .kind = RECOVERED,
+                              .temp10 = 75};
+    }
+    char receipt[69];
+    size_t size = mqtt_seal(packet, sizeof(packet), &v, 1, measure, receipt);
+    assert(size > 16384 && size <= sizeof(packet) && (packet[2] & 128));
+    size_t remaining = (packet[1] & 127) + ((packet[2] & 127) << 7) + (packet[3] << 14);
+    assert(remaining + 4 == size);
+    assert(!mqtt_seal(packet, size - 1, &v, 1, measure, receipt));
+    printf("40 records, maximum identifiers: %zu bytes\n", size);
+}
+
+static bool capture_lines(const uint8_t *data, size_t size, char *receipt)
+{
+    FILE *f = fopen("sealed.ndjson", "wb");
+    assert(f && fwrite(data, 1, size, f) == size && !fclose(f));
+    memset(receipt, 'a', 68);
+    receipt[68] = 0;
     return true;
 }
 
@@ -32,7 +72,8 @@ static void test_autonomous(void)
     assert(profile_decode(frame, n, &profile));
     assert(profile.length == 4 && !memcmp(profile.secret, "0123", 4));
     assert(!strcmp(profile.device, "dev_1"));
-    for (size_t i = 0; i < n; ++i) assert(!profile_decode(frame, i, &profile));
+    for (size_t i = 0; i < n; ++i)
+        assert(!profile_decode(frame, i, &profile));
     frame[9] ^= 1;
     assert(!profile_decode(frame, n, &profile));
 
@@ -40,7 +81,8 @@ static void test_autonomous(void)
     memcpy(packet + 24, nonce, 8);
     assert(!ntp_epoch(packet, nonce));
     uint32_t seconds = 1797585013u + 2208988800u;
-    for (unsigned i = 0; i < 4; ++i) packet[43-i] = (uint8_t)(seconds >> (8*i));
+    for (unsigned i = 0; i < 4; ++i)
+        packet[43 - i] = (uint8_t)(seconds >> (8 * i));
     packet[44] = 128;
     assert(ntp_epoch(packet, nonce) == 1797585013500ULL);
     packet[0] = 0xe4;
@@ -55,6 +97,7 @@ static void test_autonomous(void)
 
 int main(void)
 {
+    maximum_packet();
     test_autonomous();
     char line[301];
     const char *body = "CCI1=lab.st1.iotda-device.cn-north-4.myhuaweicloud.com:dev_1:"
@@ -99,7 +142,14 @@ int main(void)
     check(data, n, 0x32);
     data[n] = 0;
     assert(strstr((char *)data + id + 2, "storage_full"));
-    Volume v = {.device = "dev_1", .boot = "boot", .volume = "boot-0", .count = 30, .events = 1};
+    Volume v = {.batch = "A",
+                .low10 = 20,
+                .high10 = 80,
+                .device = "dev_1",
+                .boot = "boot",
+                .volume = "boot-0",
+                .count = 30,
+                .events = 1};
     memcpy(v.samples, samples, sizeof(samples));
     v.alerts[0] = event;
     char receipt[69];
@@ -119,5 +169,28 @@ int main(void)
     assert(!mqtt_receipt(downlink, topic + 67, v.device, receipt));
     downlink[topic] ^= 1;
     assert(!mqtt_receipt(downlink, topic + 68, v.device, receipt));
+    const char msg[] =
+        "{\"content\":\"B1:0123456789abcdef:0:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1797465630000:A:\"}";
+    memcpy(downlink + topic, msg, sizeof(msg) - 1);
+    size_t length = topic + sizeof(msg) - 1;
+    Trip idle = {0};
+    Control control;
+    assert(mqtt_control(downlink, length, v.device, "0123456789abcdef", &idle, 1797465600000ULL,
+                        &control));
+    assert(control.next.version == 1 && !strcmp(control.next.batch, "A"));
+    assert(!mqtt_control(downlink, length - 1, v.device, "0123456789abcdef", &idle,
+                         1797465600000ULL, &control));
+    assert(!mqtt_control(downlink, length, v.device, "fedcba9876543210", &idle, 1797465600000ULL,
+                         &control));
+    assert(!mqtt_control(downlink, length, v.device, "0123456789abcdef", &idle, 1797465630000ULL,
+                         &control));
+    assert(!mqtt_control(downlink, length, v.device, "0123456789abcdef", &control.next,
+                         1797465600000ULL, &control));
+    n = mqtt_state(data, sizeof(data), v.device, 1, "0123456789abcdef", &control.next,
+                   1797465600000ULL, true);
+    start = check(data, n, 0x32);
+    payload = start + 4 + data[start + 1];
+    f = fopen("state.json", "wb");
+    assert(f && fwrite(data + payload, 1, n - payload, f) == n - payload && !fclose(f));
     return 0;
 }

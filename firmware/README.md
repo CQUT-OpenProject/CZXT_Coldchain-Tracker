@@ -67,6 +67,8 @@ export WS63_PORT=/dev/ttyUSB0
 vp run probe:firmware
 ```
 
+烧录任务默认使用 1000000 波特率，与原厂 BurnTool 的 WS63 配置一致。若串口适配器或目标板不稳定，可先设置 `WS63_BAUD=115200` 再运行 `vp run flash:firmware`。
+
 核对目标板已有兼容的启动固件和分区布局、备份与恢复方式后，再单独执行 `vp run flash:firmware`。完成后用 `orbctl usb detach <ID>` 将设备归还 macOS。查看烧录参数可运行 `docker run --rm --platform linux/amd64 --entrypoint ws63flash coldchain-ws63:local help flash`。
 
 项目任务只选择 `ws63-liteos-app-sign.bin`。固定 SDK 的 `build/config/target_config/ws63/param_sector/param_sector.json` 使用相对地址，应用分区 0x20 的偏移为 0x30000，长度为 0x240000。加上 0x200000 映射基址后，仅允许写入和擦除 [0x230000, 0x470000)。保护范围包括启动区、FOTA、用户保留区和 NV。变更 SDK 或分区表时须重新核对。离线预览不能确认板上现有布局。首次安装及整包恢复不在项目任务范围内。
@@ -116,9 +118,9 @@ vp run probe:firmware
 在已初始化的板上用 `COLDCHAIN_LOG_BATCHES=1` 启用，联网构建同时设置 `COLDCHAIN_MQTT=1`。默认构建仍只读。此模式会替换旧的诊断批次，包含未上传的诊断样本。需要长期留存的现场记录不能使用该模式。
 
 - 独立任务每 10 秒保存 10 条采样，最多保留最近 4 个完整批次。事件单独进入联网队列。原始 `bench.ndjson`、正式追溯卷和其他分区不参与轮转。
-- 8 个块中 2 个用于元数据，1 个保存原始文件，4 个保存批次，1 个暂存下一批。先写入并同步 `bench-next.tmp`，核对 CRC 后以 LittleFS 重命名替换最旧批次。复位后重新扫描批次代号，旧格式按文件编号推断初始顺序。未完成的临时文件在下一次写入前清理。
+- 8 个块中 2 个用于元数据，1 个保存原始文件，4 个保存批次，1 个暂存下一批。先写入并同步 `bench-next.tmp`，核对 CRC 后以 LittleFS 重命名替换最旧批次。复位后重新扫描批次代号。未完成的临时文件在下一次写入前清理。
 - 挂载、批次顺序或校验异常时停止写入，保留现场，不自动格式化。真正的空间不足仍会报告错误。正式追溯卷继续执行整卷入库确认规则。
-- 采集至少 70 秒串口日志，用 `vp exec node tests/firmware/bench.mjs build/bench.log --rotate` 检查满四批后连续轮转。旧的 `--batches` 仅用于历史停写固件。
+- 采集至少 70 秒串口日志，用 `vp exec node tests/firmware/bench.mjs build/bench.log --rotate` 检查满四批后连续轮转。
 
 ## 串口配网
 
@@ -156,7 +158,7 @@ COLDCHAIN_MQTT=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 ```
 
 - 云模式自动启用 Wi-Fi，禁止与空白分区初始化一起构建。上面的分批日志开关只适用于已验证的诊断文件系统，启用后按上文规则自动轮换诊断批次，联网状态不影响轮换。
-- [IoTDA 配置](../iotda/README.md)使用北京四的 MQTT 设备接入域名、设备 ID 和设备密钥。先在 D1 登记设备和 `board-diagnostics` 批次。避免同时运行本机 MQTT 客户端。当前 API 公开，诊断数据包含实测温度和光耦状态，位置为模拟值。
+- [IoTDA 配置](../iotda/README.md)使用北京四的 MQTT 设备接入域名、设备 ID 和设备密钥。先在 D1 登记设备。避免同时运行本机 MQTT 客户端。当前 API 公开，诊断数据包含实测温度和光耦状态。
 - 配网前核实主机 UTC。脚本生成随机启动标识并按 UTC 小时派生 MQTT 密码，通过串口先发送 CCI1 配置，再进行 CCW1 配网。串口未加密，需要可信物理连接。设备长期密钥不下发，派生密码也不能公开。设备只在 RAM 保存本次配置。重启或跨小时重连被拒时，复位并重新配网。
 - 板端以串口接收时间锚定单调时钟，使用系统时间校验证书有效期。TLS 连接校验主机名和 GlobalSign Root R3 信任链。固定 SDK 的 WS63 硬件适配层默认取消 ECDHE-RSA，MQTT 构建只在容器内移除这条禁用指令并开启证书时间检查，限定 P-256 与 AES-GCM，检查最终 ELF 中包含目标套件。根证书来自系统信任库，更新前核对[签发方证书](https://support.globalsign.com/ca-certificates/root-certificates/globalsign-root-certificates)及实际接入域名的证书链。
 - MQTT 独立任务按 QoS 1 发布采样，每 30 条一组。即时事件单独发送。校时前的存储事件保留空时间，可按启动标识在 D1 核对。未启用 `COLDCHAIN_DURABLE=1` 的诊断配置将本次启动标识同时用作临时卷标识，不对应 Flash 中的历史批次；60 条采样和 8 条事件的 RAM 队列满时报告丢弃，无持久化补传或整卷确认。
@@ -178,8 +180,10 @@ COLDCHAIN_MQTT=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 
 ## 持久化上报与整卷确认
 
-使用 `COLDCHAIN_MQTT=1 COLDCHAIN_DURABLE=1 vp run build:firmware`。此模式与 COLDCHAIN_LOG_BATCHES 和 COLDCHAIN_INIT_BLANK 互斥。使用现有 board-diagnostics 批次。先核实 [下行管理](../iotda/README.md#下行管理) 配置。没有回执时四个槽位不会循环复用。
+使用 `COLDCHAIN_MQTT=1 COLDCHAIN_DURABLE=1 vp run build:firmware`。此模式与 COLDCHAIN_LOG_BATCHES 和 COLDCHAIN_INIT_BLANK 互斥。没有运输任务时使用 board-diagnostics，开始运输后按 Web 提交的批次编号记录。先核实 [下行管理](../iotda/README.md#下行管理) 配置。没有回执时四个槽位不会循环复用。
 
 - 启动只挂载已初始化且 bench.ndjson 校验通过的用户分区。首轮写入会逐槽替换 batch1.ndjson 至 batch4.ndjson 诊断缓存。需要留存旧诊断数据时先备份。原始 bench.ndjson 不变。禁止同时运行旧诊断轮转。
+- 使用带格式标识、长度、阈值、批次、启动标识和 CRC 的小端卷。第 10、20 个时隙原子替换在写快照，重启时按短卷补传。只接受新卷格式，遇到旧卷或损坏文件停止写入，不自动格式化。每卷最多 30 条采样和 10 条温度事件，四个槽位正常可容纳约 120 秒，重启短卷会减少可用时长。
+- 批次版本、操作编号、生效时间和目标批次保存在根目录两个交替写入的带 CRC 属性中。封卷后要求有下一空槽并在本采样时隙内收到当前 MQTT 连接的 PINGRESP。写入新版本并读回后才报告变更。等待期间采样任务独立运行。连接中断清空未执行指令。
 - 每 30 个时隙封卷。仅 journal=sealed 表示写入和回读校验成功。write_ms 包含同步落盘及回读。journal=send 表示尝试发送，journal=retired 表示确认后回收。journal=dropped 表示 RAM 队列已满，必须计入缺失率。没有有效校时时 atMs 为 null。
 - 四个完整卷最多保存 120 个样本，另有 60 项易失队列。未封卷样本和独立存储告警仍可能在断电时丢失。当前二进制文件依赖相同结构布局和编码版本，升级前应先确认待发送卷全部入库。写满后暂停落盘，仅在至少释放 2 个空闲槽或待写队列排空后再切回正常状态，避免积压回填引起告警抖动。挂载或校验失败不格式化。

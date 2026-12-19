@@ -24,15 +24,26 @@ int bench_batches(BatchLog *log, const Config *config, const Window *window);
 
 // 固定大小的封存卷可放入单个 4 KiB 块；仅存储任务操作 LittleFS。
 typedef struct {
-    char device[65], boot[17], volume[48];
+    char device[65], boot[17], volume[48], batch[25];
+    int low10, high10;
     unsigned count, events;
     Sample samples[30];
     Event alerts[10];
-    uint32_t crc;
 } Volume;
+
+typedef struct {
+    uint64_t effective;
+    uint32_t version;
+    char batch[25], operation[33];
+} Trip;
+
+int trip_load(Trip *out);
+int trip_save(const Trip *next);
+int volume_checkpoint(unsigned slot, Volume *data);
 
 int volume_open(void);
 int volume_load(unsigned slot, Volume *out);
 int volume_save(unsigned slot, Volume *data);
 int volume_retire(unsigned slot, const Volume *expected);
 int volume_close(void);
+int volume_finish_checkpoint(unsigned slot, Volume *data);

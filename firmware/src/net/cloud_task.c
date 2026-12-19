@@ -36,16 +36,24 @@ static Sample batch[30];
 void cloud_init(void)
 {
 #if COLDCHAIN_DURABLE
-    if (osal_msg_queue_create("uplink", 60, &samples, 0, sizeof(Tick)) != 0) return;
+    if (osal_msg_queue_create("uplink", 60, &samples, 0, sizeof(TaggedTick)) != 0)
+        return;
 #else
-    if (osal_msg_queue_create("uplink", 60, &samples, 0, sizeof(Sample)) != 0) return;
+    if (osal_msg_queue_create("uplink", 60, &samples, 0, sizeof(Sample)) != 0)
+        return;
 #endif
-    if (osal_msg_queue_create("alerts", 8, &events, 0, sizeof(Event)) != 0) {
+#if COLDCHAIN_DURABLE
+    size_t event_size = sizeof(TaggedEvent);
+#else
+    size_t event_size = sizeof(Event);
+#endif
+    if (osal_msg_queue_create("alerts", 8, &events, 0, event_size) != 0) {
         osal_msg_queue_delete(samples);
         return;
     }
 #if COLDCHAIN_DURABLE
-    if (!osal_kthread_create(journal_task, NULL, "Journal", 12288)) return;
+    if (!osal_kthread_create(journal_task, NULL, "Journal", 12288))
+        return;
 #endif
     enabled = true;
 }
@@ -54,6 +62,12 @@ void cloud_online(bool online)
 {
     unsigned key = osal_irq_lock();
     linked = online;
+#if COLDCHAIN_DURABLE
+    if (!online) {
+        requested.expires = 0;
+        probe_requested = probe_ok = false;
+    }
+#endif
     osal_irq_restore(key);
 }
 
@@ -70,9 +84,11 @@ void cloud_sample(const Sample *s)
     unsigned key = osal_irq_lock();
     bool active = provisioned;
     osal_irq_restore(key);
-    if (!active) return;
+    if (!active)
+        return;
     Sample copy = *s;
-    if (copy.time.uptime_ms < sync_ms) return;
+    if (copy.time.uptime_ms < sync_ms)
+        return;
     copy.time.utc_ms = (int64_t)(login.epoch_ms + copy.time.uptime_ms - sync_ms);
     if (osal_msg_queue_write_copy(samples, &copy, sizeof(copy), 0) != 0)
         osal_printk("Coldchain: mqtt=sample_dropped seq=%u\r\n", (unsigned)s->seq);
@@ -80,8 +96,14 @@ void cloud_sample(const Sample *s)
 
 void cloud_event(const Event *e)
 {
-    if (!enabled) return;
+    if (!enabled)
+        return;
+#if COLDCHAIN_DURABLE
+    TaggedEvent copy = {.event = *e};
+    label(copy.batch);
+#else
     Event copy = *e;
+#endif
     if (osal_msg_queue_write_copy(events, &copy, sizeof(copy), 0) != 0)
         osal_printk("Coldchain: mqtt=event_dropped seq=%u\r\n", (unsigned)e->seq);
 }
@@ -94,21 +116,26 @@ static int random_bytes(void *ctx, unsigned char *out, size_t len)
 
 static int exchange(mbedtls_ssl_context *ssl, size_t size, uint8_t type, uint16_t id)
 {
-    if (!size) return -1;
+    if (!size)
+        return -1;
     for (size_t pos = 0; pos < size;) {
         int n = mbedtls_ssl_write(ssl, packet + pos, size - pos);
-        if (n <= 0) return n ? n : -2;
+        if (n <= 0)
+            return n ? n : -2;
         pos += (size_t)n;
     }
 #if COLDCHAIN_DURABLE
     int result;
-    do { result=receive_frame(ssl,type,id); } while(result==0);
-    return result==1?0:-1;
+    do {
+        result = receive_frame(ssl, type, id);
+    } while (result == 0);
+    return result == 1 ? 0 : -1;
 #else
     uint8_t ack[4];
     for (size_t pos = 0; pos < sizeof(ack);) {
         int n = mbedtls_ssl_read(ssl, ack + pos, sizeof(ack) - pos);
-        if (n <= 0) return n ? n : -3;
+        if (n <= 0)
+            return n ? n : -3;
         pos += (size_t)n;
     }
     if (ack[0] != type || ack[1] != 2 || ack[2] != (uint8_t)(id >> 8) || ack[3] != (uint8_t)id)
@@ -141,9 +168,11 @@ static int publish(mbedtls_ssl_context *ssl)
         if (!pending && count < 30) {
             size = sizeof(Sample);
             if (osal_msg_queue_read_copy(samples, &batch[count], &size, 0) == 0) {
-                if (!count) flush_at = batch[0].time.uptime_ms + 30000;
+                if (!count)
+                    flush_at = batch[0].time.uptime_ms + 30000;
                 ++count;
-                if (count < 30) continue;
+                if (count < 30)
+                    continue;
             }
             if (!count || (count < 30 && uapi_systick_get_ms() < flush_at)) {
                 osal_msleep(50);
@@ -153,14 +182,16 @@ static int publish(mbedtls_ssl_context *ssl)
         size_t n = mqtt_publish_packet(packet, sizeof(packet), &cfg, id, batch, pending ? 0 : count,
                                        pending ? &event : NULL);
         int rc = exchange(ssl, n, 0x40, id);
-        if (rc) return rc;
+        if (rc)
+            return rc;
         osal_printk("Coldchain: mqtt=puback id=%u samples=%u seq=%u\r\n", (unsigned)id,
                     pending ? 0 : (unsigned)count, (unsigned)(pending ? event.seq : batch[0].seq));
         if (pending)
             pending = false;
         else
             count = 0;
-        if (++id == 0) id = 1;
+        if (++id == 0)
+            id = 1;
     }
     return -4;
 }
@@ -170,48 +201,105 @@ static int publish(mbedtls_ssl_context *ssl)
 static int publish_durable(mbedtls_ssl_context *ssl, mbedtls_net_context *net)
 {
     int rc = exchange(ssl, mqtt_subscribe(packet, sizeof(packet), login.device), 0x90, 1);
-    if (rc) return rc;
+    if (rc)
+        return rc;
+    uint8_t nonce[8];
+    if (random_bytes(NULL, nonce, sizeof(nonce)))
+        return -1;
+    char token[17];
+    hex_encode(token, nonce, sizeof(nonce));
+    unsigned lock = osal_irq_lock();
+    memcpy(connection, token, sizeof(connection));
+    osal_irq_restore(lock);
     uint16_t id = 2;
-    static Event event;
+    static TaggedEvent tagged;
     static bool pending;
+    uint64_t report_at = 0, ping_at = 0;
+    uint32_t previous = 0;
     while (online()) {
-        unsigned size = sizeof(event);
-        if (!pending && !osal_msg_queue_read_copy(events, &event, &size, 0)) {
+        unsigned key = osal_irq_lock();
+        bool initialized = restored;
+        bool probe = probe_requested;
+        osal_irq_restore(key);
+        uint64_t clock_ms = uapi_systick_get_ms();
+        Trip state = snapshot();
+        if (initialized && (clock_ms >= report_at || state.version != previous)) {
+            size_t len = mqtt_state(packet, sizeof(packet), login.device, id, connection, &state,
+                                    utc_now(), cloud_storage() == STORE_OK);
+            if (exchange(ssl, len, 0x40, id))
+                return -1;
+            previous = state.version;
+            report_at = clock_ms + 10000;
+            ping_at = clock_ms + 45000;
+            if (++id == 0)
+                id = 2;
+            continue;
+        }
+        if (probe || clock_ms >= ping_at) {
+            packet[0] = 0xc0;
+            packet[1] = 0;
+            if (exchange(ssl, 2, 0xd0, 0))
+                return -1;
+            if (probe) {
+                key = osal_irq_lock();
+                probe_ok = probe_requested;
+                probe_requested = false;
+                osal_irq_restore(key);
+            }
+            ping_at = clock_ms + 45000;
+        }
+        unsigned size = sizeof(tagged);
+        if (initialized && !pending && !osal_msg_queue_read_copy(events, &tagged, &size, 0)) {
             pending = true;
-            if (event.time.uptime_ms >= sync_ms)
-                event.time.utc_ms = login.epoch_ms + (event.time.uptime_ms - sync_ms);
+            if (!tagged.batch[0])
+                label(tagged.batch);
+            if (tagged.event.time.uptime_ms >= sync_ms)
+                tagged.event.time.utc_ms = login.epoch_ms + tagged.event.time.uptime_ms - sync_ms;
         }
         size_t n = 0;
         if (pending) {
             char volume[48];
-            volume_id(volume,event.sample_seq);
-            Config cfg={.device=login.device,.batch="board-diagnostics",.boot=login.boot,.volume=volume,.low10=20,.high10=80};
-            n=mqtt_publish_packet(packet,sizeof(packet),&cfg,id,NULL,0,&event);
-            if(!n)return -1;
+            volume_id(volume, tagged.event.sample_seq);
+            Config cfg = {.device = login.device,
+                          .batch = tagged.batch,
+                          .boot = login.boot,
+                          .volume = volume,
+                          .low10 = 20,
+                          .high10 = 80};
+            n = mqtt_publish_packet(packet, sizeof(packet), &cfg, id, NULL, 0, &tagged.event);
+            if (!n)
+                return -1;
         } else {
-            for(unsigned i=0;i<LOG_CAPACITY;++i){
-                uint64_t now=uapi_systick_get_ms();
-                if(phase(i)!=READY||ring[i].retry>now)continue;
-                n=mqtt_seal(packet,sizeof(packet),&ring[i].data,id,receipt_hash,ring[i].receipt);
-                if(!n)return -1;
-                ring[i].retry=now+45000;
-                osal_printk("Coldchain: journal=send slot=%u id=%u\r\n",i,(unsigned)id);
+            for (unsigned i = 0; i < LOG_CAPACITY; ++i) {
+                uint64_t now = uapi_systick_get_ms();
+                if (phase(i) != READY || ring[i].retry > now)
+                    continue;
+                n = mqtt_seal(packet, sizeof(packet), &ring[i].data, id, receipt_hash,
+                              ring[i].receipt);
+                if (!n)
+                    return -1;
+                ring[i].retry = now + 45000;
+                osal_printk("Coldchain: journal=send slot=%u id=%u\r\n", i, (unsigned)id);
                 break;
             }
         }
-        if(n){
-            rc=exchange(ssl,n,0x40,id);
-            if(rc)return rc;
-            pending=false;
-            if(++id==0)id=2;
+        if (n) {
+            rc = exchange(ssl, n, 0x40, id);
+            if (rc)
+                return rc;
+            pending = false;
+            if (++id == 0)
+                id = 2;
             continue;
         }
         fd_set reads;
         FD_ZERO(&reads);
-        FD_SET(net->fd,&reads);
-        struct timeval wait={.tv_usec=100000};
-        int ready=mbedtls_ssl_check_pending(ssl)?1:select(net->fd+1,&reads,NULL,NULL,&wait);
-        if(ready<0 || (ready && receive_frame(ssl,0,0)<0))return -1;
+        FD_SET(net->fd, &reads);
+        struct timeval wait = {.tv_usec = 100000};
+        int ready =
+            mbedtls_ssl_check_pending(ssl) ? 1 : select(net->fd + 1, &reads, NULL, NULL, &wait);
+        if (ready < 0 || (ready && receive_frame(ssl, 0, 0) < 0))
+            return -1;
     }
     return -4;
 }
@@ -229,11 +317,13 @@ static int session(void)
     mbedtls_x509_crt_init(&ca);
     const char *stage = "ca";
     int rc = mbedtls_x509_crt_parse_der(&ca, iotda_root, sizeof(iotda_root));
-    if (rc) goto done;
+    if (rc)
+        goto done;
     stage = "config";
     rc = mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
                                      MBEDTLS_SSL_PRESET_DEFAULT);
-    if (rc) goto done;
+    if (rc)
+        goto done;
     static const int suites[] = {MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
                                  MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, 0};
     static const uint16_t groups[] = {MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1, 0};
@@ -244,12 +334,15 @@ static int session(void)
     mbedtls_ssl_conf_rng(&conf, random_bytes, NULL);
     mbedtls_ssl_conf_read_timeout(&conf, 12000);
     rc = mbedtls_ssl_setup(&ssl, &conf);
-    if (rc) goto done;
+    if (rc)
+        goto done;
     rc = mbedtls_ssl_set_hostname(&ssl, login.host);
-    if (rc) goto done;
+    if (rc)
+        goto done;
     stage = "tcp";
     rc = mbedtls_net_connect(&net, login.host, "8883", MBEDTLS_NET_PROTO_TCP);
-    if (rc) goto done;
+    if (rc)
+        goto done;
     mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, mbedtls_net_recv_timeout);
     stage = "tls";
     rc = mbedtls_ssl_handshake(&ssl);
@@ -261,15 +354,19 @@ static int session(void)
     stage = "connect";
     rc = exchange(&ssl, mqtt_connect_packet(packet, sizeof(packet), &login), 0x20, 0);
     memset(packet, 0, sizeof(packet));
-    if (rc) goto done;
+    if (rc)
+        goto done;
     osal_printk("Coldchain: mqtt=online boot=%s\r\n", login.boot);
     stage = "publish";
 #if COLDCHAIN_DURABLE
-    rc = publish_durable(&ssl,&net);
+    rc = publish_durable(&ssl, &net);
 #else
     rc = publish(&ssl);
 #endif
 done:
+#if COLDCHAIN_DURABLE
+    disconnect_control();
+#endif
     osal_printk("Coldchain: mqtt=%s_error rc=%d\r\n", stage, rc);
     mbedtls_net_free(&net);
     mbedtls_ssl_free(&ssl);
@@ -282,16 +379,17 @@ static void hex_encode(char *dst, const uint8_t *src, size_t n)
 {
     const char digits[] = "0123456789abcdef";
     for (size_t i = 0; i < n; ++i) {
-        dst[2*i] = digits[src[i] >> 4];
-        dst[2*i+1] = digits[src[i] & 15];
+        dst[2 * i] = digits[src[i] >> 4];
+        dst[2 * i + 1] = digits[src[i] & 15];
     }
-    dst[2*n] = 0;
+    dst[2 * n] = 0;
 }
 
 static bool synchronize(void)
 {
-    static const char *const servers[] = {"ntp.aliyun.com", "time1.cloud.tencent.com", "cn.pool.ntp.org"};
-    for (unsigned i = 0; online() && i < sizeof(servers)/sizeof(servers[0]); ++i) {
+    static const char *const servers[] = {"ntp.aliyun.com", "time1.cloud.tencent.com",
+                                          "cn.pool.ntp.org"};
+    for (unsigned i = 0; online() && i < sizeof(servers) / sizeof(servers[0]); ++i) {
         uint8_t request[48] = {0x23}, reply[48], boot[8];
         if (random_bytes(NULL, request + 40, 8) || random_bytes(NULL, boot, sizeof(boot)))
             return false;
@@ -303,9 +401,11 @@ static bool synchronize(void)
             mbedtls_net_recv_timeout(&net, reply, 48, 3500) == 48)
             epoch = ntp_epoch(reply, request + 40);
         mbedtls_net_free(&net);
-        if (!epoch) continue;
+        if (!epoch)
+            continue;
         struct timeval tv = {.tv_sec = epoch / 1000, .tv_usec = (epoch % 1000) * 1000};
-        if (settimeofday(&tv, NULL)) return false;
+        if (settimeofday(&tv, NULL))
+            return false;
         sync_ms = uapi_systick_get_ms();
         login.epoch_ms = epoch;
 #if !COLDCHAIN_DURABLE
@@ -327,10 +427,12 @@ static bool sign_login(void)
     uint8_t digest[32];
     if (!gmtime_r(&seconds, &utc) ||
         snprintf(login.hour, sizeof(login.hour), "%04d%02d%02d%02d", utc.tm_year + 1900,
-                 utc.tm_mon + 1, utc.tm_mday, utc.tm_hour) != 10) return false;
+                 utc.tm_mon + 1, utc.tm_mday, utc.tm_hour) != 10)
+        return false;
     const mbedtls_md_info_t *sha = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!sha || mbedtls_md_hmac(sha, (const uint8_t *)login.hour, 10,
-                                profile.secret, profile.length, digest)) return false;
+    if (!sha || mbedtls_md_hmac(sha, (const uint8_t *)login.hour, 10, profile.secret,
+                                profile.length, digest))
+        return false;
     hex_encode(login.password, digest, sizeof(digest));
     return true;
 }
@@ -354,7 +456,8 @@ static int uplink(void *arg)
 
 bool cloud_provision(const char *line, size_t length)
 {
-    if (!enabled || provisioned || !cloud_decode(line, length, &login)) return false;
+    if (!enabled || provisioned || !cloud_decode(line, length, &login))
+        return false;
     sync_ms = uapi_systick_get_ms();
     struct timeval now = {.tv_sec = login.epoch_ms / 1000,
                           .tv_usec = (login.epoch_ms % 1000) * 1000};
@@ -366,16 +469,17 @@ bool cloud_provision(const char *line, size_t length)
     return true;
 }
 
-
 bool cloud_autostart(const CloudProfile *saved)
 {
-    if (!enabled || provisioned || autonomous) return false;
+    if (!enabled || provisioned || autonomous)
+        return false;
     profile = *saved;
     memcpy(login.device, profile.device, sizeof(login.device));
     memcpy(login.host, profile.host, sizeof(login.host));
 #if COLDCHAIN_DURABLE
     uint8_t boot[8];
-    if (random_bytes(NULL, boot, sizeof(boot))) return false;
+    if (random_bytes(NULL, boot, sizeof(boot)))
+        return false;
     hex_encode(login.boot, boot, sizeof(boot));
 #endif
     autonomous = true;

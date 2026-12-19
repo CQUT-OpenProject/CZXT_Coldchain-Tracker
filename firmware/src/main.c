@@ -188,7 +188,10 @@ static int acquisition(void *data)
 #endif
 #if COLDCHAIN_DURABLE
         Event transition;
-        if (tracker_storage(&tracker, now, cloud_storage(), &transition)) cloud_event(&transition);
+        if (tracker_storage(&tracker, now, cloud_storage(), &transition)) {
+            transition.sample_seq = tracker.latest.seq;
+            cloud_event(&transition);
+        }
 #endif
         int opto_level = board_read_opto();
         tracker_opto(&tracker, now.uptime_ms, opto_level);
@@ -197,11 +200,12 @@ static int acquisition(void *data)
             const Sample *s = &tick.sample;
 #if COLDCHAIN_MQTT
 #if COLDCHAIN_DURABLE
+            if (tick.has_event) cloud_event(&tick.event);
             cloud_tick(&tick);
 #else
             cloud_sample(s);
-#endif
             if (tick.has_event) cloud_event(&tick.event);
+#endif
 #endif
 #if COLDCHAIN_LOG_BATCHES
             // 诊断循环日志仅保存采样，事件通过上方云端队列发送。
