@@ -243,29 +243,35 @@ static int journal_task(void *arg)
                 tick.event.time = s->time;
                 current.alerts[current.events++] = tick.event;
             }
-            uint64_t begin = uapi_systick_get_ms();
-            rc = volume_checkpoint(slot, &current);
-            if (rc)
-                goto fail;
-            osal_printk("Coldchain: journal=checkpoint samples=%u write_ms=%u\r\n",
-                        current.count, (unsigned)(uapi_systick_get_ms() - begin));
-            continue;
+            if (s->seq % 30 != 29) {
+                if (s->seq % 10 == 9) {
+                    uint64_t begin = uapi_systick_get_ms();
+                    rc = volume_checkpoint(slot, &current);
+                    if (rc)
+                        goto fail;
+                    osal_printk("Coldchain: journal=checkpoint samples=%u write_ms=%u\r\n",
+                                current.count, (unsigned)(uapi_systick_get_ms() - begin));
+                }
+                continue;
+            }
         }
         uint64_t start = uapi_systick_get_ms();
-        // 最后一条样本已写入快照；新窗口到达时原子封闭可恢复短卷。
-        rc = volume_finish_checkpoint(slot, &current);
+        // 若丢失了窗口尾部，最后一次快照已经是完整的可恢复短卷。
+        if (waiting && current.samples[current.count - 1].seq % 10 == 9)
+            rc = volume_finish_checkpoint(slot, &current);
+        else
+            rc = volume_save(slot, &current);
         if (rc)
             goto fail;
         memcpy(&ring[slot].data, &current, sizeof(current));
         transfer(slot, READY);
         osal_printk("Coldchain: journal=sealed slot=%u samples=%u write_ms=%u\r\n", slot,
                     current.count, (unsigned)(uapi_systick_get_ms() - start));
-        if (free_count > 1) {
+        if (!waiting && free_count > 1) {
             rc = switch_trip(s->time.uptime_ms);
             if (rc)
                 goto fail;
         }
-        item.batch[0] = 0;
         memset(&current, 0, sizeof(current));
     }
 fail:

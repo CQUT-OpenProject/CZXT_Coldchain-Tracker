@@ -4,7 +4,7 @@
 
 ## 上行消息
 
-- 使用[设备消息上报](https://support.huaweicloud.com/api-iothub/iot_06_v5_3016.html)主题 `$oc/devices/{deviceId}/sys/messages/up`，QoS 1。即时事件和非持久化诊断上报使用 records 数组，持久化卷使用 [sealed 数组](../docs/api/README.md#整卷确认)。数组中放 1–40 条 [v1 记录](../docs/api/README.md)，包括 9 秒周期样本和即时事件。
+- 使用[设备消息上报](https://support.huaweicloud.com/api-iothub/iot_06_v5_3016.html)主题 `$oc/devices/{deviceId}/sys/messages/up`，QoS 1。即时事件和非持久化诊断上报使用 records 数组，持久化卷使用 [sealed 数组](../docs/api/README.md#整卷确认)。数组中放 1–40 条 [v1 记录](../docs/api/README.md)，包括逐秒样本和即时事件；DHT11 未到测温时间时温度状态为 `not_due`。
 - 在设备所在资源空间创建数据转发规则，触发事件选择设备消息上报。使用[过滤条件](https://support.huaweicloud.com/usermanual-Iothub/iot_01_0025.html) `notify_data.header.device_id='实际设备ID'`，保留全部字段。
 - 目标设置为第三方应用 HTTPS 推送，地址为 Worker 同域的 `/iotda/messages`，启用 Token 鉴权。使用 32 位随机字母数字串，Worker 使用 `IOTDA_PUSH_TOKEN` Secret。本地使用根目录的 `.dev.vars`，不要上传此文件。根据控制台要求配置对应域名的 CA 证书。
 - 先初始化空库并登记设备，再启用规则。设备消息必须与已登记的 deviceId、batchId 匹配。本机连通性诊断和实际运输使用独立批次，禁止把诊断读数当成业务测温结果。

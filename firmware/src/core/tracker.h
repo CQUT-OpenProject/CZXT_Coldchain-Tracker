@@ -4,8 +4,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TRACKER_SAMPLE_SECONDS 9
-
 typedef enum { DOOR_ERROR, DOOR_OPEN, DOOR_CLOSED } Door;
 typedef enum { TEMP_NOT_DUE, TEMP_FAILED, TEMP_VALID } Reading;
 typedef enum { ALARM_UNKNOWN, ALARM_NORMAL, ALARM_LOW, ALARM_HIGH } Alarm;
