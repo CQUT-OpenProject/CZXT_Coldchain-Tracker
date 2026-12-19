@@ -38,59 +38,25 @@ import { reportStatus } from './reportStatus'
 import { temperatureSeries, temperatureStats } from './temperature'
 import './style.css'
 
+import {
+  api,
+  readOverview,
+  type Temperature,
+  type Batch,
+  type LatestResponse,
+  type SampleRecord,
+  type EventRecord,
+  type Received
+} from './api'
+import { BatchControl } from './BatchControl'
+
 const { Header, Content } = Layout
 const { Text, Title } = Typography
 const TemperatureChart = lazy(() => import('./TemperatureChart'))
 
-const deviceId = (import.meta.env.VITE_DEVICE_ID ?? '').trim()
-const api = deviceId ? `/api/v1/devices/${encodeURIComponent(deviceId)}` : ''
 const refreshMs = 10_000
 const fontFamily =
   '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif'
-
-type Temperature = { status: 'valid' | 'failed' | 'not_due'; valueC: number | null }
-type SampleRecord = {
-  deviceId: string
-  batchId: string
-  bootId: string
-  seq: number
-  uptimeMs: number
-  atMs: number | null
-  temperature: Temperature
-  door: 'open' | 'closed' | 'error'
-  lowC: number
-  highC: number
-  alarm: 'unknown' | 'normal' | 'low' | 'high'
-  storage: 'ok' | 'full' | 'error'
-}
-type EventRecord = {
-  deviceId: string
-  batchId: string
-  bootId: string
-  eventSeq: number
-  atMs: number | null
-  detail: { kind: string; [key: string]: unknown }
-}
-type Received<T> = { record: T; receivedAtMs: number; source: string }
-type LatestResponse = {
-  latest: Received<SampleRecord>
-  lastValid: {
-    bootId: string
-    seq: number
-    atMs: number | null
-    valueC: number
-    receivedAtMs: number
-    source: string
-  } | null
-} | null
-type Batch = {
-  deviceId: string
-  batchId: string
-  status: 'active' | 'closed'
-  endedAtMs: number | null
-  startedAtMs: number | null
-}
-type ListResponse<T> = { items: Array<Received<T>>; nextCursor: string | null }
 
 function usePrefersDark() {
   const [dark, setDark] = useState(
@@ -140,21 +106,6 @@ function tempLabel(temperature: Temperature) {
   return temperature.status === 'failed' ? '读取失败' : '—'
 }
 
-async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(`${api}${path}`, {
-    headers: { Accept: 'application/json' },
-    signal,
-    cache: 'no-store'
-  })
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as {
-      error?: { message?: string }
-    } | null
-    throw new Error(body?.error?.message ?? '无法连接到服务，请稍后重试')
-  }
-  return response.json() as Promise<T>
-}
-
 function ReportStatus({ latest, failed }: { latest: LatestResponse; failed: boolean }) {
   const receivedAt = latest?.latest.receivedAtMs
   const [now, setNow] = useState(Date.now)
@@ -178,29 +129,12 @@ function ReportStatus({ latest, failed }: { latest: LatestResponse; failed: bool
   )
 }
 
-async function readHistory<T>(path: string, signal: AbortSignal) {
-  const items: Received<T>[] = []
-  let cursor: string | null = null
-  do {
-    const page: ListResponse<T> = await request(
-      path + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
-      signal
-    )
-    items.push(...page.items)
-    cursor = page.nextCursor
-  } while (cursor)
-  return items.reverse()
-}
-
 function App() {
   const dark = usePrefersDark()
   const [minutes, setMinutes] = useState(3)
   const [view, setView] = useState('趋势')
   const [showAllAlerts, setShowAllAlerts] = useState(false)
   const pending = useRef<AbortController | null>(null)
-  const cache = useRef<{ path: string; loaded: number; items: Received<SampleRecord>[] } | null>(
-    null
-  )
   const [windowEnd, setWindowEnd] = useState(0)
   const [latest, setLatest] = useState<LatestResponse>(null)
   const [batches, setBatches] = useState<Batch[]>([])
@@ -225,48 +159,13 @@ function App() {
     const { signal } = controller
     setRefreshing(true)
     try {
-      const [nextLatest, nextBatches] = await Promise.all([
-        request<LatestResponse>('/latest', signal),
-        request<{ items: Batch[] }>('/batches?limit=100', signal)
-      ])
-      const nextBatch =
-        nextBatches.items.find((batch) => batch.batchId === selectedBatch)?.batchId ??
-        nextBatches.items.find((batch) => batch.batchId === 'board-diagnostics')?.batchId ??
-        nextBatches.items[0]?.batchId ??
-        ''
+      const data = await readOverview(selectedBatch, minutes, signal)
       if (signal.aborted) return
-      setLatest(nextLatest)
-      setBatches(nextBatches.items)
-      if (selectedBatch !== nextBatch) setSelectedBatch(nextBatch)
-
-      if (nextBatch) {
-        const latestAt =
-          nextBatches.items.find((b) => b.batchId === nextBatch)?.endedAtMs ??
-          nextLatest?.latest.record.atMs
-        const sampleTo = latestAt == null ? Date.now() + 1 : latestAt + 1
-        const sampleFrom = Math.max(0, sampleTo - minutes * 60 * 1000)
-        const alertTo = Date.now() + 1
-        const alertFrom = alertTo - 6 * 60 * 60 * 1000
-        const path = `/samples?batchId=${encodeURIComponent(nextBatch)}&fromMs=${sampleFrom}&toMs=${sampleTo}&limit=200`
-        const [nextSamples, nextAlerts] = await Promise.all([
-          cache.current?.path === path && Date.now() - cache.current.loaded < 60000
-            ? cache.current.items
-            : readHistory<SampleRecord>(path, signal),
-          readHistory<EventRecord>(
-            `/alerts?batchId=${encodeURIComponent(nextBatch)}&fromMs=${alertFrom}&toMs=${alertTo}&limit=50`,
-            signal
-          )
-        ])
-        if (signal.aborted) return
-        if (cache.current?.items !== nextSamples)
-          cache.current = { path, loaded: Date.now(), items: nextSamples }
-        setWindowEnd(sampleTo - 1)
-        setSamples(nextSamples)
-        setAlerts(nextAlerts)
-      } else {
-        setSamples([])
-        setAlerts([])
-      }
+      setLatest(data.latest)
+      setBatches(data.batches)
+      setSamples(data.samples)
+      setAlerts(data.alerts)
+      setWindowEnd(data.windowEnd)
       setUpdatedAt(Date.now())
       setError('')
     } catch (cause) {
@@ -292,6 +191,9 @@ function App() {
     }
   }, [refresh])
 
+  const displayedBatch =
+    selectedBatch || batches.find((b) => b.status === 'active')?.batchId || batches[0]?.batchId
+  const historical = batches.find((b) => b.batchId === displayedBatch)?.status === 'closed'
   const record = latest?.latest.record
   const recent = alerts.filter(
     ({ record: event }) =>
@@ -376,7 +278,6 @@ function App() {
   const visibleAlerts = showAllAlerts ? alerts : alerts.slice(0, 6)
 
   const handleManualRefresh = () => {
-    cache.current = null
     void refresh()
   }
 
@@ -406,7 +307,11 @@ function App() {
       <Layout className="app-shell">
         <Header className="topbar">
           <span className="topbar-brand">冷链追踪</span>
-          <ReportStatus latest={latest} failed={Boolean(error)} />
+          {historical ? (
+            <Tag>历史批次 · {displayedBatch}</Tag>
+          ) : (
+            <ReportStatus latest={latest} failed={Boolean(error)} />
+          )}
         </Header>
 
         <Content className="page-content">
@@ -418,7 +323,8 @@ function App() {
               <Space className="heading-controls" wrap>
                 <Select
                   aria-label="运输批次"
-                  value={selectedBatch || undefined}
+                  value={displayedBatch}
+                  allowClear
                   placeholder="选择运输批次"
                   loading={loading && batches.length === 0}
                   onChange={(value) => {
@@ -426,7 +332,9 @@ function App() {
                     setAlerts([])
                     setShowAllAlerts(false)
                     setLoading(true)
-                    setSelectedBatch(value)
+                    pending.current?.abort()
+                    setLatest(null)
+                    setSelectedBatch(value ?? '')
                   }}
                   options={batches.map((batch) => ({
                     value: batch.batchId,
@@ -445,6 +353,7 @@ function App() {
               </Space>
             </div>
 
+            {api && <BatchControl refresh={handleManualRefresh} />}
             {error && (
               <Alert
                 className="notice"
@@ -489,7 +398,7 @@ function App() {
               <Col xs={12} lg={6}>
                 <Card className="metric-card" variant="borderless">
                   <div className="metric-heading">
-                    <span>当前温度</span>
+                    <span>{historical ? '批次末次温度' : '最近温度'}</span>
                     <span className="metric-icon info" aria-hidden="true">
                       <DashboardOutlined />
                     </span>
@@ -705,7 +614,7 @@ function App() {
                   id="alerts"
                   className="panel-card event-card"
                   variant="borderless"
-                  title={<PanelTitle title="告警与事件" subtitle="近 6 小时" />}
+                  title={<PanelTitle title="告警与事件" subtitle={`所选时段 · ${minutes} 分钟`} />}
                   extra={
                     alerts.length > 6 ? (
                       <Button
@@ -734,7 +643,7 @@ function App() {
                             : 'red'
                         return {
                           color,
-                          children: (
+                          content: (
                             <div className="event-entry">
                               <strong>{eventNames[kind] ?? kind}</strong>
                               <Text type="secondary" className="tabular-nums">
@@ -746,7 +655,7 @@ function App() {
                       })}
                     />
                   ) : (
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="近 6 小时无告警" />
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="所选时段无告警" />
                   )}
                 </Card>
               </Col>
@@ -756,7 +665,7 @@ function App() {
               id="samples"
               className="panel-card samples-card"
               variant="borderless"
-              title={<PanelTitle title="近期采样" subtitle={selectedBatch || '暂无批次'} />}
+              title={<PanelTitle title="近期采样" subtitle={displayedBatch || '暂无批次'} />}
               extra={
                 <Text type="secondary" className="samples-updated tabular-nums">
                   {updatedAt ? `更新于 ${formatTime(updatedAt)}` : '等待数据'}

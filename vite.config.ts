@@ -10,6 +10,9 @@ export default defineConfig({
   lint: {
     jsPlugins: [{ name: 'vite-plus', specifier: 'vite-plus/oxlint-plugin' }],
     rules: { 'vite-plus/prefer-vite-plus-imports': 'error' },
+    overrides: [
+      { files: ['worker/src/**/*.ts'], rules: { 'typescript/no-floating-promises': 'error' } }
+    ],
     options: { typeAware: true, typeCheck: true }
   }
 })

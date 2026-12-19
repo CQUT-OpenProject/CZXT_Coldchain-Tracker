@@ -4,10 +4,10 @@
 
 ## 上行消息
 
-- 使用[设备消息上报](https://support.huaweicloud.com/api-iothub/iot_06_v5_3016.html)主题 `$oc/devices/{deviceId}/sys/messages/up`，QoS 1。即时事件和旧版上报使用 records 数组，持久化卷使用 [sealed 数组](../docs/api/README.md#整卷确认)。数组中放 1–40 条 [v1 记录](../docs/api/README.md)，包括逐秒采样和即时事件。
+- 使用[设备消息上报](https://support.huaweicloud.com/api-iothub/iot_06_v5_3016.html)主题 `$oc/devices/{deviceId}/sys/messages/up`，QoS 1。即时事件和非持久化诊断上报使用 records 数组，持久化卷使用 [sealed 数组](../docs/api/README.md#整卷确认)。数组中放 1–40 条 [v1 记录](../docs/api/README.md)，包括逐秒采样和即时事件。
 - 在设备所在资源空间创建数据转发规则，触发事件选择设备消息上报。使用[过滤条件](https://support.huaweicloud.com/usermanual-Iothub/iot_01_0025.html) `notify_data.header.device_id='实际设备ID'`，保留全部字段。
 - 目标设置为第三方应用 HTTPS 推送，地址为 Worker 同域的 `/iotda/messages`，启用 Token 鉴权。使用 32 位随机字母数字串，Worker 使用 `IOTDA_PUSH_TOKEN` Secret。本地使用根目录的 `.dev.vars`，不要上传此文件。根据控制台要求配置对应域名的 CA 证书。
-- 先迁移数据库并登记设备和运输批次，再启用规则。设备消息必须与已登记的 deviceId、batchId 匹配。本机连通性诊断和实际运输使用独立批次，禁止把诊断读数当成业务测温结果。
+- 先初始化空库并登记设备，再启用规则。设备消息必须与已登记的 deviceId、batchId 匹配。本机连通性诊断和实际运输使用独立批次，禁止把诊断读数当成业务测温结果。
 
 ## 回调
 
@@ -17,6 +17,8 @@ Worker 按[平台推送鉴权](https://support.huaweicloud.com/intl/en-us/userma
 
 ## 下行管理
 
+实时状态与采样共用设备上报主题，转发时保留完整 state 对象。详见[在线管理](../docs/api/README.md#在线管理)。[CreateMessage](https://support.huaweicloud.com/api-iothub/iot_06_v5_0059.html) 对 B1 控制消息显式设置 `ttl: 0`，禁止离线缓存。CC1 仅确认数据库已接收整卷，独立于操作状态。公开接口无法直接提供消息正文或下行主题。
+
 本机开发在忽略的 `.dev.vars` 设置 `IOTDA_API_ENDPOINT`（实例的 HTTPS 应用侧地址，不含路径）、`IOTDA_PROJECT_ID`（32 位项目 ID）、`IOTDA_ACCESS_KEY` 和 `IOTDA_SECRET_KEY`（仅允许目标设备消息下发的 IAM 身份）。线上用同名 Worker Secrets。已有的 IOTDA_PUSH_TOKEN 继续用于上行验签。不要复用设备密钥。
 
 Worker 在 D1 提交后签名调用[消息下发](https://support.huaweicloud.com/usermanual-Iothub/iot_01_0331.html)。北京四标准版实例使用 `V11-HMAC-SHA256` 衍生签名（按域名自动切换），`fetch` 使用 `redirect: 'manual'` 避免 Workers 运行时拒绝 `redirect: 'error'`。配置缺失或下发返回非成功状态时封卷请求返回 503，网络异常返回 500，已入库记录保留。重复投递重新下发同一确认。线上已验证整卷确认下发与设备回执回收闭环。
@@ -25,7 +27,7 @@ Worker 在 D1 提交后签名调用[消息下发](https://support.huaweicloud.co
 
 ## 本机链路诊断
 
-只在目标设备没有连接 MQTT 时运行，避免同一身份的连接相互挤占。需事先在目标 D1 登记设备及独立的 `host-diagnostics` 批次。通过环境变量 `COLDCHAIN_API_BASE`（或 `--api-base`）指定 `https://<your-domain>/api/v1/devices/`。默认只验证 MQTT 登录。加上 `--send` 会向线上发送一条无传感器诊断记录，使用随机启动和卷标识及失败测温。该记录会出现在设备的最新状态和历史查询中。
+只在目标设备没有连接 MQTT 时运行，避免同一身份的连接相互挤占。需事先在目标 D1 登记设备，系统自动创建独立的 `host-diagnostics` 批次。通过环境变量 `COLDCHAIN_API_BASE`（或 `--api-base`）指定 `https://<your-domain>/api/v1/devices/`。默认只验证 MQTT 登录。加上 `--send` 会向线上发送一条无传感器诊断记录，使用随机启动和卷标识及失败测温。该记录只出现在指定诊断批次的查询中。
 
 ```sh
 python3 -m venv build/iotda-check

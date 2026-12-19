@@ -1,6 +1,7 @@
 {
   "latestQuery": {
-    "deviceId": "demo-01"
+    "deviceId": "demo-01",
+    "batchId": "trip-01"
   },
   "latest": {
     "latest": {
@@ -324,5 +325,44 @@
       "code": "INVALID_QUERY",
       "message": "fromMs 必须小于 toMs"
     }
+  },
+  "operationRequest": {
+    "operationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expectedVersion": 0,
+    "batchId": "trip-01"
+  },
+  "operation": {
+    "operationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expectedVersion": 0,
+    "batchId": "trip-01",
+    "submitted": 1797465595000,
+    "expiresAtMs": 1797465635000,
+    "effectiveAtMs": 1797465600000,
+    "status": "applied"
+  },
+  "state": {
+    "online": true,
+    "writable": true,
+    "version": 1,
+    "batchId": "trip-01",
+    "remainingMs": 24000,
+    "last": {
+      "operationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expectedVersion": 0,
+      "batchId": "trip-01",
+      "submitted": 1797465595000,
+      "expiresAtMs": 1797465635000,
+      "effectiveAtMs": 1797465600000,
+      "status": "applied"
+    }
+  },
+  "deviceReport": {
+    "session": "0123456789abcdef",
+    "batchId": "trip-01",
+    "operationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "version": 1,
+    "atMs": 1797465600001,
+    "effectiveAtMs": 1797465600000,
+    "writable": true
   }
 }

@@ -265,9 +265,12 @@
       "properties": {
         "deviceId": {
           "$ref": "#/definitions/id"
+        },
+        "batchId": {
+          "$ref": "#/definitions/id"
         }
       },
-      "required": ["deviceId"]
+      "required": ["deviceId", "batchId"]
     },
     "batchesQuery": {
       "type": "object",
@@ -454,6 +457,8 @@
               "enum": [
                 "INVALID_QUERY",
                 "INVALID_CURSOR",
+                "CONFLICT",
+                "RATE_LIMITED",
                 "NOT_FOUND",
                 "INTERNAL_ERROR",
                 "UNAVAILABLE"
@@ -468,6 +473,191 @@
         }
       },
       "required": ["error"]
+    },
+    "tripId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,24}$",
+      "not": {
+        "enum": ["board-diagnostics", "host-diagnostics"]
+      }
+    },
+    "operationId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "operationRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {
+          "$ref": "#/definitions/operationId"
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967294
+        },
+        "batchId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/tripId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["operationId", "expectedVersion", "batchId"]
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {
+          "$ref": "#/definitions/operationId"
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967294
+        },
+        "batchId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/tripId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "submitted": {
+          "$ref": "#/definitions/uint"
+        },
+        "expiresAtMs": {
+          "$ref": "#/definitions/uint"
+        },
+        "effectiveAtMs": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/uint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": ["pending", "uncertain", "expired", "applied"]
+        },
+        "sent": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "operationId",
+        "expectedVersion",
+        "batchId",
+        "submitted",
+        "expiresAtMs",
+        "effectiveAtMs",
+        "status"
+      ]
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "online": {
+          "type": "boolean"
+        },
+        "writable": {
+          "type": "boolean"
+        },
+        "version": {
+          "$ref": "#/definitions/uint"
+        },
+        "batchId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/tripId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remainingMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 25000
+        },
+        "last": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/operation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["online", "writable", "version", "batchId", "remainingMs", "last"]
+    },
+    "deviceReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "batchId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/tripId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "operationId": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/operationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "atMs": {
+          "$ref": "#/definitions/uint"
+        },
+        "effectiveAtMs": {
+          "$ref": "#/definitions/uint"
+        },
+        "writable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session",
+        "batchId",
+        "operationId",
+        "version",
+        "atMs",
+        "effectiveAtMs",
+        "writable"
+      ]
     }
   }
 }

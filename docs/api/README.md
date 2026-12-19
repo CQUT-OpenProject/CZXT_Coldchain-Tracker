@@ -1,6 +1,6 @@
 # 冷链数据接口 v1
 
-本文定义设备记录与只读 HTTP 查询。四个只读路由已在 Worker 和 D1 实现。部署地址示例为 `https://<your-domain>`，只读查询公开可访问，仅用于不含敏感信息的课程诊断数据。[schema.json](schema.json) 使用 JSON Schema Draft 7，按 `#/definitions/<名称>` 引用各类型。[examples.json](examples.json) 按下表的名称存放完整请求参数和响应体，仅供开发与测试，禁止作为线上回退数据。
+本文定义设备记录、公开查询和运输批次操作。部署地址示例为 `https://<your-domain>`，仅用于不含敏感信息的课程数据。[schema.json](schema.json) 使用 JSON Schema Draft 7，按 `#/definitions/<名称>` 引用各类型。[examples.json](examples.json) 按下表的名称存放完整请求参数和响应体，仅供开发与测试，禁止作为线上回退数据。
 
 ## 查询
 
@@ -8,7 +8,7 @@
 
 | 路径后缀   | 查询参数              | 参数示例       | 200 响应示例                               |
 | ---------- | --------------------- | -------------- | ------------------------------------------ |
-| `/latest`  | 无                    | `latestQuery`  | `latest`，设备最新时隙及同批次最近有效测温 |
+| `/latest`  | batchId               | `latestQuery`  | `latest`，设备最新时隙及同批次最近有效测温 |
 | `/batches` | 无                    | `batchesQuery` | `batches`，运输批次列表                    |
 | `/samples` | batchId、fromMs、toMs | `rangeQuery`   | `samples`，逐秒采样                        |
 | `/alerts`  | batchId、fromMs、toMs | `rangeQuery`   | `alerts`，温度和存储事件，含恢复           |
@@ -23,7 +23,7 @@ GET /api/v1/devices/demo-01/samples?batchId=trip-01&fromMs=1797465600000&toMs=17
 - 批次按 startedAtMs 降序、batchId 升序，未知开始时间排末尾。status 为 active 或 closed，活动批次的 endedAtMs 为 null。采样与事件按 atMs、bootId、seq 或 eventSeq 升序，同一时间按标识区分。字符串按 ASCII 排序。
 - 三种列表可传 `limit`（默认 50，范围 1–200）和 `cursor`。首请求省略游标。续页沿用设备、路径和筛选条件，原样传回 nextCursor，从上一页末项的完整排序键之后读取。末页 nextCursor 为 null。迟到补传可能落在已读区间，刷新时从首页重新查询。
 - 已知设备暂无样本返回 `200 null`。有样本但本批次无有效温度时仅 lastValid 为 null。列表无匹配项返回 `200 {"items":[],"nextCursor":null}`。未知设备或不属于该设备的批次返回 404。
-- latest 取设备时间最新的时隙，不能因旧包重传而回退。同一启动内按 seq 判断先后，跨启动使用已校时的时间。无法比较的未校时记录不覆盖已校时状态，若全部未校时则选首次入库最晚的启动，再取最大 seq。lastValid 独立返回读数及其原始时间和来源。
+- latest 仅在指定批次内取设备时间最新的时隙，不能因旧包重传而回退。同一启动内按 seq 判断先后，跨启动使用已校时的时间。无法比较的未校时记录不覆盖已校时状态，若全部未校时则选首次入库最晚的启动，再取最大 seq。lastValid 独立返回读数及其原始时间和来源。
 
 ### 错误
 
@@ -36,6 +36,22 @@ GET /api/v1/devices/demo-01/samples?batchId=trip-01&fromMs=1797465600000&toMs=17
 | 404  | NOT_FOUND      | 核实设备与批次                                                 |
 | 500  | INTERNAL_ERROR | 显示查询失败，保留原有数据                                     |
 | 503  | UNAVAILABLE    | 服务暂不可用，退避重试                                         |
+
+## 在线管理
+
+以下路由也使用上述设备前缀，无需登录。所有操作均立即尝试发送一次。访客只能管理已有设备的批次。
+
+| 方法与路径                      | JSON 示例          | 行为                                                            |
+| ------------------------------- | ------------------ | --------------------------------------------------------------- |
+| GET `/state`                    | `state`            | 查询当前批次、版本、在线剩余毫秒数、存储可写状态及最近操作      |
+| POST `/operations`              | `operationRequest` | 提交新操作，返回 202 和 `operation`。sent 只表示 IoTDA 请求结果 |
+| GET `/operations/{operationId}` | `operation`        | 查询操作结果                                                    |
+
+请求使用 application/json，最大 512 字节。operationId 是 32 位小写十六进制随机串，expectedVersion 取自最近状态。batchId 为 1–24 位 ASCII 字母、数字、下划线或连字符，已有编号不可复用，保留 board-diagnostics 与 host-diagnostics。传新编号表示开始或切换，传 null 表示结束。重复同一请求返回 200 和已有结果。重复编号异文、离线、存储不可写、版本不符、已有未完成操作或批次冲突返回 409。每台设备两次受理至少间隔 5 秒，过快返回 429。
+
+设备订阅后及每 10 秒上报 `{"state": <deviceReport>}`，切换时立即报告。仅签名回调可更新状态。25 秒未收到新状态则离线，历史卷无法刷新。控制消息格式为 `B1:<session>:<expectedVersion>:<operationId>:<expiresAtMs>:<batchId>:`，结束时批次段为空。IoTDA 下发设置 ttl 为 0，指令有效期 40 秒。设备拒绝错误会话、版本和过期指令。下一窗口前封存旧卷，核验在线状态和可用槽位后写入新状态。若条件不满足，保留原批次。
+
+pending 表示等待设备。超时仍未获证实时显示 uncertain 并禁止继续提交。收到匹配操作和新版本后，在同一事务内结束旧批次、登记新批次并标为 applied。若到期后设备仍报告原版本，则标为 expired。重连只核对持久化结果，不重新下发。已关闭批次仍接受同批次的迟到卷。
 
 ## 设备记录
 
@@ -61,7 +77,7 @@ vp run dev
 
 测试使用独立的临时 D1，加载迁移并将协议示例逆序写入，验证查询、重复投递、事务回滚和异常数据处理。测试结束后销毁临时库。开发服务器使用单独的本地库，首次迁移后没有设备，查询返回 404。
 
-接入前需要在 devices 登记设备，在 batches 登记对应的运输批次。批次起止时间由批次管理方提供，不用首包时间推算。Worker 内部的 storeRecords 接收已认证的设备标识、原始记录数组和首次到达服务端的时间。同键异文会导致整次投递回滚，禁止据此确认日志卷。[IoTDA 回调](../../iotda/README.md)使用独立的签名入口。整卷确认采用下述独立消息。
+接入前只需在 devices 登记设备。运输批次起止时间来自设备持久化的 effectiveAtMs。Worker 内部的 storeRecords 接收已认证的设备标识、原始记录数组和首次到达服务端的时间。同键异文会导致整次投递回滚，禁止据此确认日志卷。[IoTDA 回调](../../iotda/README.md)使用独立的签名入口。整卷确认采用下述独立消息。
 
 最新读数以每次启动内最大的可信采样时间对启动排序，时间相同时以首次入库顺序区分，同一启动内取最大序号。游标携带排序键和查询条件校验值，可改变页长，不能换设备、查询路径或时间范围。游标不承担访问控制。
 

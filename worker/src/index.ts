@@ -1,3 +1,4 @@
+import { management } from './management'
 import push from './iotda'
 import { Hono } from 'hono'
 import { identifier, parseRecord, uint } from './records'
@@ -5,6 +6,8 @@ import { identifier, parseRecord, uint } from './records'
 const app = new Hono<{ Bindings: Env }>()
 app.route('/iotda/messages', push)
 const prefix = '/api/v1/devices/:deviceId'
+
+app.route(prefix, management)
 
 class QueryError extends Error {
   constructor(
@@ -71,8 +74,8 @@ function received(row: Row, event: boolean) {
 // 跨启动比较可信时间，全部未校时则取首次入库最晚的启动。启动内按序号选取。
 const latestSql = `WITH current AS (
   SELECT payload,received_at,batch_id FROM records
-  WHERE device_id=?1 AND is_event=0 AND boot_id=(
-    SELECT boot_id FROM boots WHERE device_id=?1 ORDER BY synced DESC,first_id DESC LIMIT 1
+  WHERE device_id=?1 AND batch_id=?2 AND is_event=0 AND boot_id=(
+    SELECT boot_id FROM boots WHERE device_id=?1 AND batch_id=?2 ORDER BY synced DESC,first_id DESC LIMIT 1
   ) ORDER BY seq DESC,id DESC LIMIT 1
 ), valid AS (
   SELECT payload,received_at FROM records WHERE id=(
@@ -80,7 +83,7 @@ const latestSql = `WITH current AS (
       SELECT id FROM records INDEXED BY valid_sample WHERE device_id=?1 AND boot_id=b.boot_id AND is_event=0
       AND batch_id=(SELECT batch_id FROM current) AND json_extract(payload,'$.temperature.status')='valid'
       ORDER BY seq DESC,id DESC LIMIT 1
-    ) AS valid_id FROM boots b WHERE b.device_id=?1 AND valid_id IS NOT NULL
+    ) AS valid_id FROM boots b WHERE b.device_id=?1 AND b.batch_id=?2 AND valid_id IS NOT NULL
     ORDER BY synced DESC,first_id DESC LIMIT 1
   )
 )
@@ -88,11 +91,12 @@ SELECT payload,received_at,0 AS part FROM current
 UNION ALL SELECT payload,received_at,1 AS part FROM valid ORDER BY part`
 
 app.get(prefix + '/latest', async (c) => {
-  query(c.req.url, [])
+  const batch = query(c.req.url, ['batchId']).get('batchId')
+  check(identifier(batch))
   const device = c.req.param('deviceId') ?? ''
   const db = c.env.DB
-  await known(db, device)
-  const { results } = await db.prepare(latestSql).bind(device).all<Row>()
+  await known(db, device, batch)
+  const { results } = await db.prepare(latestSql).bind(device, batch).all<Row>()
   if (!results.length) return c.json(null)
   const latest = received(results[0], false)
   if (!results[1]) return c.json({ latest, lastValid: null })
@@ -167,6 +171,7 @@ app.get(prefix + '/batches', async (c) => {
   const { results } = await db
     .prepare(`SELECT device_id AS deviceId,batch_id AS batchId,
     started_at AS startedAtMs,ended_at AS endedAtMs,status FROM batches WHERE device_id=?
+    AND batch_id NOT IN ('board-diagnostics','host-diagnostics')
     AND (coalesce(started_at,-1) < ? OR (coalesce(started_at,-1) = ? AND batch_id > ?))
     ORDER BY coalesce(started_at,-1) DESC,batch_id LIMIT ?`)
     .bind(

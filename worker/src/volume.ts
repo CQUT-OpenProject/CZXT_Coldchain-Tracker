@@ -90,7 +90,16 @@ async function deriveAuthorization(
   )
 }
 
-export async function confirmVolume(env: Downlink, device: string, receipt: string, now: number) {
+export function confirmVolume(env: Downlink, device: string, receipt: string, now: number) {
+  return sendMessage(env, device, { message: receipt }, now)
+}
+
+export async function sendMessage(
+  env: Downlink,
+  device: string,
+  payload: { message: string; ttl?: 0 },
+  now: number
+) {
   const {
     IOTDA_API_ENDPOINT: endpoint,
     IOTDA_PROJECT_ID: project,
@@ -108,7 +117,7 @@ export async function confirmVolume(env: Downlink, device: string, receipt: stri
     return false
   const host = new URL(endpoint).host
   const path = '/v5/iot/' + project + '/devices/' + device + '/messages'
-  const body = JSON.stringify({ message: receipt })
+  const body = JSON.stringify(payload)
   const date = new Date(now).toISOString().replace(/[:-]|\.\d{3}/g, '')
   const signed = 'content-type;host;x-sdk-date'
   const canonical = [

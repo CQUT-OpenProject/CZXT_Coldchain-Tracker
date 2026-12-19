@@ -127,3 +127,15 @@ test('超限及恢复引用有效样本，写满事件不依赖采样写入', ()
   expect(valid('event', { ...full, eventSeq: undefined })).toBe(false)
   expect(valid('event', { ...full, detail: { kind: 'temperature_low' } })).toBe(false)
 })
+
+test('管理请求和设备报告区分结束运输、诊断与越界编号', () => {
+  for (const key of ['operationRequest', 'operation', 'state', 'deviceReport'] as const) {
+    expect(valid(key, examples[key]), ajv.errorsText()).toBe(true)
+  }
+  expect(valid('operationRequest', { ...examples.operationRequest, batchId: null })).toBe(true)
+  for (const batchId of ['', 'a'.repeat(25), 'host-diagnostics', 'board-diagnostics', 'A:B']) {
+    expect(valid('operationRequest', { ...examples.operationRequest, batchId })).toBe(false)
+  }
+  expect(valid('latestQuery', { deviceId: 'demo-01' })).toBe(false)
+  expect(valid('deviceReport', { ...examples.deviceReport, session: 'bad' })).toBe(false)
+})

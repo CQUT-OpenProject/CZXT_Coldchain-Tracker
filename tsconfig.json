@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["worker/**/*.ts", "tests/**/*.ts", "web/src/**/*.ts", "web/src/**/*.tsx"]
+  "include": ["tests/**/*.ts", "worker/worker-configuration.d.ts"]
 }

@@ -1,3 +1,4 @@
+import { reconcile } from './management'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { identifier, storeRecords, InvalidRecord } from './records'
@@ -44,21 +45,17 @@ async function delivery(value: unknown) {
   if (body.topic !== '$oc/devices/' + device + '/sys/messages/up') return
   const content: unknown =
     typeof body.content === 'string' ? JSON.parse(body.content) : body.content
-  if (object(content) && 'sealed' in content) {
-    if ('records' in content) return
+  if (!object(content) || Object.keys(content).length !== 1) return
+  if ('state' in content) return { device, state: content.state }
+  if ('sealed' in content) {
     return { device, ...(await decodeVolume(content.sealed)) }
   }
-  if (
-    !object(content) ||
-    !Array.isArray(content.records) ||
-    content.records.length < 1 ||
-    content.records.length > 40
-  )
+  if (!Array.isArray(content.records) || content.records.length < 1 || content.records.length > 40)
     return
   return { device, records: content.records, receipt: undefined }
 }
 
-push.post('/', bodyLimit({ maxSize: 65536 }), async (c) => {
+push.post('/', bodyLimit({ maxSize: 65536, onError: (c) => c.body(null, 413) }), async (c) => {
   const now = Date.now()
   const token = c.env.IOTDA_PUSH_TOKEN
   if (!token || !/^[a-zA-Z0-9]{32}$/.test(token)) return c.body(null, 503)
@@ -68,6 +65,10 @@ push.post('/', bodyLimit({ maxSize: 65536 }), async (c) => {
   try {
     const data = await delivery(await c.req.json<unknown>())
     if (!data) return c.body(null, 400)
+    if ('state' in data) {
+      await reconcile(c.env.DB, data.device, data.state, now)
+      return c.body(null, 200)
+    }
     await storeRecords(c.env.DB, data.device, data.records, now)
     if (data.receipt && !(await confirmVolume(c.env, data.device, data.receipt, now)))
       return c.body(null, 503)

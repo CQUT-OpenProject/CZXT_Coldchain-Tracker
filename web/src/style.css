@@ -776,3 +776,33 @@ button {
     font-size: 12px;
   }
 }
+
+.batch-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 18px;
+  padding: 16px 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.batch-feedback {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-top: 6px;
+}
+@media (max-width: 600px) {
+  .batch-control > .ant-space {
+    width: 100%;
+  }
+  .batch-control > .ant-space > .ant-space-item:first-child {
+    flex: 0 0 100%;
+  }
+  .batch-control input {
+    font-size: 16px;
+  }
+}

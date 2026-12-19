@@ -80,9 +80,13 @@ export default function TemperatureChart({
     : '温度趋势图，暂无有效读数'
 
   return (
-    <div className="chart-frame" role="img" aria-label={summary}>
+    <div className="chart-frame" role="group" aria-label={summary}>
       <ResponsiveContainer width="100%" height={286}>
-        <LineChart data={data} margin={{ top: 10, right: 20, bottom: 4, left: 4 }}>
+        <LineChart
+          accessibilityLayer
+          data={data}
+          margin={{ top: 10, right: 20, bottom: 4, left: 4 }}
+        >
           <CartesianGrid vertical={false} stroke={gridColor} />
           <XAxis
             dataKey="atMs"
