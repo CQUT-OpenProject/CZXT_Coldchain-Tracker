@@ -62,9 +62,6 @@ test('未校时保留单调时间，测温失败和非测温时隙不能沿用�
     expect(valid('sample', { ...sample, temperature: { status, valueC: 5 } })).toBe(false)
   }
   expect(valid('sample', { ...sample, temperature: { status: 'valid', valueC: null } })).toBe(false)
-  expect(valid('sample', { ...sample, position: { ...sample.position, source: 'gps' } })).toBe(
-    false
-  )
 })
 
 test('历史查询按设备、批次和发生时间筛选，允许延迟接收', () => {

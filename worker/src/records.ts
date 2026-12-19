@@ -68,21 +68,11 @@ export function parseRecord(value: unknown) {
     requireField(Object.keys(raw).length === 8 && uint(eventSeq), 'eventSeq')
     return { ...common, eventSeq, detail: eventDetail(raw.detail) }
   }
-  requireField(Object.keys(raw).length === 14 && uint(seq), 'seq')
+  requireField(Object.keys(raw).length === 13 && uint(seq), 'seq')
   const temp = object(raw.temperature)
   const status = choice(temp.status, ['valid', 'failed', 'not_due'], 'temperature.status')
   const valueC = status === 'valid' ? finite(temp.valueC, 'temperature.valueC') : null
   requireField(Object.keys(temp).length === 2 && temp.valueC === valueC, 'temperature')
-  const pos = object(raw.position)
-  const lat = finite(pos.lat, 'lat')
-  const lon = finite(pos.lon, 'lon')
-  requireField(
-    Object.keys(pos).length === 3 &&
-      pos.source === 'simulated' &&
-      Math.abs(lat) <= 90 &&
-      Math.abs(lon) <= 180,
-    'position'
-  )
   const { lowC, highC } = thresholds(raw)
   const alarm = choice(raw.alarm, ['unknown', 'low', 'normal', 'high'], 'alarm')
   if (valueC !== null)
@@ -92,7 +82,6 @@ export function parseRecord(value: unknown) {
     seq,
     temperature: { status, valueC },
     door: choice(raw.door, ['open', 'closed', 'error'], 'door'),
-    position: { source: pos.source, lat, lon },
     lowC,
     highC,
     alarm,

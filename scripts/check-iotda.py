@@ -39,7 +39,6 @@ def diagnostic(device):
         "bootId": "host-" + secrets.token_hex(8), "volumeId": "diag-" + secrets.token_hex(8),
         "uptimeMs": 0, "atMs": time.time_ns() // 1_000_000, "seq": 0,
         "temperature": {"status": "failed", "valueC": None}, "door": "error",
-        "position": {"source": "simulated", "lat": 0, "lon": 0},
         "lowC": 2, "highC": 8, "alarm": "unknown", "storage": "ok",
     }
 
