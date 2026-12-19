@@ -1,9 +1,9 @@
 import { reconcile } from './management'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { identifier, storeRecords, InvalidRecord } from './records'
+import { identifier, isObject, storeRecords, InvalidRecord } from './records'
 
-import { confirmVolume, decodeVolume, type Downlink } from './volume'
+import { decodeVolume, sendMessage, type Downlink } from './volume'
 type Bindings = Env & Downlink & { IOTDA_PUSH_TOKEN?: string }
 const push = new Hono<{ Bindings: Bindings }>()
 const encoder = new TextEncoder()
@@ -27,25 +27,21 @@ export async function authenticate(headers: Headers, token: string, now: number)
   return diff === 0
 }
 
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 async function delivery(value: unknown) {
   if (
-    !object(value) ||
+    !isObject(value) ||
     value.resource !== 'device.message' ||
     value.event !== 'report' ||
-    !object(value.notify_data)
+    !isObject(value.notify_data)
   )
     return
   const { header, body } = value.notify_data
-  if (!object(header) || !identifier(header.device_id) || !object(body)) return
+  if (!isObject(header) || !identifier(header.device_id) || !isObject(body)) return
   const device = header.device_id
   if (body.topic !== '$oc/devices/' + device + '/sys/messages/up') return
   const content: unknown =
     typeof body.content === 'string' ? JSON.parse(body.content) : body.content
-  if (!object(content) || Object.keys(content).length !== 1) return
+  if (!isObject(content) || Object.keys(content).length !== 1) return
   if ('state' in content) return { device, state: content.state }
   if ('sealed' in content) {
     return { device, ...(await decodeVolume(content.sealed)) }
@@ -70,7 +66,7 @@ push.post('/', bodyLimit({ maxSize: 65536, onError: (c) => c.body(null, 413) }),
       return c.body(null, 200)
     }
     await storeRecords(c.env.DB, data.device, data.records, now)
-    if (data.receipt && !(await confirmVolume(c.env, data.device, data.receipt, now)))
+    if (data.receipt && !(await sendMessage(c.env, data.device, { message: data.receipt }, now)))
       return c.body(null, 503)
   } catch (error) {
     if (error instanceof SyntaxError || error instanceof InvalidRecord) return c.body(null, 400)

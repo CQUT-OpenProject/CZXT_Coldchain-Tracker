@@ -90,10 +90,6 @@ async function deriveAuthorization(
   )
 }
 
-export function confirmVolume(env: Downlink, device: string, receipt: string, now: number) {
-  return sendMessage(env, device, { message: receipt }, now)
-}
-
 export async function sendMessage(
   env: Downlink,
   device: string,

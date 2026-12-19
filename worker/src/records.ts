@@ -12,9 +12,13 @@ function requireField(condition: unknown, field: string): asserts condition {
   if (!condition) throw new InvalidRecord('记录字段无效 ' + field)
 }
 
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function object(value: unknown): Record<string, unknown> {
-  requireField(value && typeof value === 'object' && !Array.isArray(value), 'object')
-  return value as Record<string, unknown>
+  requireField(isObject(value), 'object')
+  return value
 }
 
 function choice(value: unknown, options: string[], field: string) {

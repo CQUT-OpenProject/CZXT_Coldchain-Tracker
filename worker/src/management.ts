@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { identifier, InvalidRecord, uint } from './records'
+import { identifier, isObject, InvalidRecord, uint } from './records'
 import { sendMessage, type Downlink } from './volume'
 
 const liveMs = 25000
@@ -12,10 +12,8 @@ const active =
 
 // 只有经 IoTDA 验证的实时状态可以推进版本。超时后仍保留操作，直到设备上报实际结果。
 export async function reconcile(db: D1Database, device: string, report: unknown, now: number) {
-  if (!report || typeof report !== 'object' || Array.isArray(report))
-    throw new InvalidRecord('state')
-  const { session, version, batchId, operationId, effectiveAtMs, atMs, writable } =
-    report as Record<string, unknown>
+  if (!isObject(report)) throw new InvalidRecord('state')
+  const { session, version, batchId, operationId, effectiveAtMs, atMs, writable } = report
   if (
     Object.keys(report).length !== 7 ||
     typeof session !== 'string' ||
@@ -152,14 +150,16 @@ management.post(
       c.req.header('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json'
     )
       return c.body(null, 415)
-    const body: unknown = await c.req.json().catch(() => null)
     const invalid = () => c.json({ error: { code: 'INVALID_QUERY', message: '操作参数无效' } }, 400)
-    if (!body || typeof body !== 'object' || Object.keys(body).length !== 3) return invalid()
-    const {
-      operationId: id,
-      expectedVersion: version,
-      batchId: target
-    } = body as Record<string, unknown>
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch (error) {
+      if (error instanceof SyntaxError) return invalid()
+      throw error
+    }
+    if (!isObject(body) || Object.keys(body).length !== 3) return invalid()
+    const { operationId: id, expectedVersion: version, batchId: target } = body
     if (
       !operation(id) ||
       !uint(version) ||
@@ -211,7 +211,15 @@ management.post(
       .first<Result>()
     if (!row) return (await previous()) ?? conflict()
     const message = ['B1', session, version, id, expires, target ?? '', ''].join(':')
-    const sent = await sendMessage(c.env, device, { message, ttl: 0 }, now).catch(() => false)
+    const sent = await sendMessage(c.env, device, { message, ttl: 0 }, now).catch(
+      (error: unknown) => {
+        console.error(
+          'IoTDA 下发失败',
+          error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+        )
+        return false
+      }
+    )
     return c.json({ ...result(row, Date.now()), sent }, 202)
   }
 )
