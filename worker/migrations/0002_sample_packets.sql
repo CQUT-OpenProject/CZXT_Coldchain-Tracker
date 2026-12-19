@@ -12,10 +12,14 @@ CREATE TABLE packets (
   first_seq INTEGER NOT NULL CHECK (first_seq >= 0),
   last_seq INTEGER NOT NULL CHECK (last_seq >= first_seq),
   count INTEGER NOT NULL CHECK (count >= 1),
+  last_valid_seq INTEGER,
   first_at_ms INTEGER,
   last_at_ms INTEGER,
+  CHECK (last_valid_seq IS NULL OR (last_valid_seq >= first_seq AND last_valid_seq <= last_seq)),
+  CHECK ((first_at_ms IS NULL) = (last_at_ms IS NULL)),
   CHECK (first_at_ms IS NULL OR first_at_ms >= 0),
   CHECK (last_at_ms IS NULL OR last_at_ms >= first_at_ms),
+  CHECK (first_at_ms IS NULL OR last_at_ms - first_at_ms < 30000),
   CHECK (json_array_length(payload) = count),
   CHECK (json_array_length(receipt_times) = count),
   UNIQUE (device_id, batch_id, boot_id, first_seq),
@@ -26,6 +30,9 @@ CREATE INDEX packet_page
   ON packets(device_id, batch_id, first_at_ms, last_at_ms, id);
 CREATE INDEX packet_boot
   ON packets(device_id, batch_id, boot_id, last_seq DESC, id DESC);
+CREATE INDEX packet_valid
+  ON packets(device_id, batch_id, boot_id, last_valid_seq DESC, id DESC)
+  WHERE last_valid_seq IS NOT NULL;
 
 CREATE TRIGGER packet_insert AFTER INSERT ON packets
 BEGIN
@@ -36,7 +43,7 @@ BEGIN
 END;
 
 INSERT INTO packets(
-  device_id, batch_id, boot_id, volume_id, first_seq, last_seq, count,
+  device_id, batch_id, boot_id, volume_id, first_seq, last_seq, count, last_valid_seq,
   first_at_ms, last_at_ms, payload, receipt_times, received_at
 )
 SELECT
@@ -47,6 +54,7 @@ SELECT
   MIN(seq),
   MAX(seq),
   COUNT(*),
+  MAX(CASE WHEN json_extract(payload, '$.temperature.status') = 'valid' THEN seq END),
   MIN(at_ms),
   MAX(at_ms),
   json_group_array(json(payload)),
@@ -66,7 +74,8 @@ FROM (
   WHERE is_event = 0
   ORDER BY device_id, batch_id, boot_id, seq, id
 )
-GROUP BY device_id, batch_id, boot_id, volume_id, seq / 30;
+GROUP BY device_id, batch_id, boot_id, volume_id, seq / 30,
+  CASE WHEN at_ms IS NULL THEN NULL ELSE at_ms / 30000 END;
 
 DELETE FROM records WHERE is_event = 0;
 

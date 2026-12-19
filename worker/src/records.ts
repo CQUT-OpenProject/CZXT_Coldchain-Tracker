@@ -93,6 +93,40 @@ export function parseRecord(value: unknown) {
   }
 }
 
+type SampleRecord = Extract<ReturnType<typeof parseRecord>, { seq: number }>
+
+function packetChunks(samples: SampleRecord[]) {
+  const chunks: SampleRecord[][] = []
+  let chunk: SampleRecord[] = []
+  let minAt = Number.POSITIVE_INFINITY
+  let maxAt = Number.NEGATIVE_INFINITY
+  const flush = () => {
+    if (!chunk.length) return
+    chunks.push(chunk)
+    chunk = []
+    minAt = Number.POSITIVE_INFINITY
+    maxAt = Number.NEGATIVE_INFINITY
+  }
+  for (const sample of samples) {
+    const atMs = sample.atMs
+    if (
+      chunk.length &&
+      atMs !== null &&
+      maxAt !== Number.NEGATIVE_INFINITY &&
+      Math.max(maxAt, atMs) - Math.min(minAt, atMs) >= 30_000
+    )
+      flush()
+    if (chunk.length === 30) flush()
+    chunk.push(sample)
+    if (atMs !== null) {
+      minAt = Math.min(minAt, atMs)
+      maxAt = Math.max(maxAt, atMs)
+    }
+  }
+  flush()
+  return chunks
+}
+
 // 只供认证后的转发处理调用。设备和运输批次须预先登记。
 export async function storeRecords(
   db: D1Database,
@@ -129,43 +163,55 @@ export async function storeRecords(
 
   // 一包只占一行。相同内容重试保持首次接收时间；同键异文使整次投递回滚。
   const insertPacket = db.prepare(`INSERT INTO packets(
-    device_id,batch_id,boot_id,volume_id,first_seq,last_seq,count,
+    device_id,batch_id,boot_id,volume_id,first_seq,last_seq,count,last_valid_seq,
     first_at_ms,last_at_ms,payload,receipt_times,received_at
-  ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+  ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
   ON CONFLICT(device_id,batch_id,boot_id,first_seq) DO UPDATE SET payload=NULL
     WHERE packets.payload<>excluded.payload OR packets.volume_id<>excluded.volume_id
-       OR packets.last_seq<>excluded.last_seq OR packets.count<>excluded.count`)
+       OR packets.last_seq<>excluded.last_seq OR packets.count<>excluded.count
+       OR packets.last_valid_seq IS NOT excluded.last_valid_seq`)
   const insertEvent = db.prepare(`INSERT INTO records(payload,received_at) VALUES (?,?)
     ON CONFLICT DO UPDATE SET payload=NULL WHERE records.payload <> excluded.payload`)
   const statements = []
   for (const packet of packets.values()) {
     packet.samples.sort((left, right) => left.seq - right.seq)
-    requireField(packet.samples.length >= 1 && packet.samples.length <= 30, 'packet.count')
+    requireField(packet.samples.length >= 1, 'packet.count')
     requireField(
       packet.samples.every(
         (sample, index) => index === 0 || sample.seq > packet.samples[index - 1].seq
       ),
       'packet.sequence'
     )
-    const times = packet.samples
-      .map((sample) => sample.atMs)
-      .filter((time): time is number => time !== null)
-    statements.push(
-      insertPacket.bind(
-        deviceId,
-        packet.batchId,
-        packet.bootId,
-        packet.volumeId,
-        packet.samples[0].seq,
-        packet.samples[packet.samples.length - 1].seq,
-        packet.samples.length,
-        times.length ? Math.min(...times) : null,
-        times.length ? Math.max(...times) : null,
-        JSON.stringify(packet.samples),
-        JSON.stringify(packet.samples.map(() => receivedAtMs)),
-        receivedAtMs
+    for (const samples of packetChunks(packet.samples)) {
+      const times = samples
+        .map((sample) => sample.atMs)
+        .filter((time): time is number => time !== null)
+      let lastValidSeq: number | null = null
+      for (const sample of samples) {
+        if (
+          sample.temperature.status === 'valid' &&
+          (lastValidSeq === null || sample.seq > lastValidSeq)
+        )
+          lastValidSeq = sample.seq
+      }
+      statements.push(
+        insertPacket.bind(
+          deviceId,
+          packet.batchId,
+          packet.bootId,
+          packet.volumeId,
+          samples[0].seq,
+          samples[samples.length - 1].seq,
+          samples.length,
+          lastValidSeq,
+          times.length ? Math.min(...times) : null,
+          times.length ? Math.max(...times) : null,
+          JSON.stringify(samples),
+          JSON.stringify(samples.map(() => receivedAtMs)),
+          receivedAtMs
+        )
       )
-    )
+    }
   }
   for (const event of events) {
     statements.push(insertEvent.bind(JSON.stringify(event), receivedAtMs))

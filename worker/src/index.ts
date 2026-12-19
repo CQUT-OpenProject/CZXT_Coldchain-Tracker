@@ -64,7 +64,13 @@ async function known(db: D1Database, device: string, batch?: string) {
 }
 
 type Row = { payload: string; received_at: number }
-type PacketRow = { payload: string; receipt_times: string; received_at: number }
+type PacketRow = {
+  id: number
+  payload: string
+  receipt_times: string
+  received_at: number
+  last_valid_seq: number | null
+}
 function received(row: Row, event: boolean) {
   const record = parseRecord(JSON.parse(row.payload))
   const isEvent = 'eventSeq' in record
@@ -91,21 +97,25 @@ function unpackPacket(row: PacketRow) {
   })
 }
 
-const currentPacketSql = `SELECT payload,receipt_times,received_at FROM packets
+const currentPacketSql = `SELECT id,payload,receipt_times,received_at,last_valid_seq FROM packets
   WHERE device_id=?1 AND batch_id=?2 AND boot_id=(
     SELECT boot_id FROM boots WHERE device_id=?1 AND batch_id=?2
     ORDER BY synced DESC,first_id DESC LIMIT 1
   ) ORDER BY last_seq DESC,id DESC LIMIT 1`
 
-const lastValidSql = `SELECT s.value AS payload,
-  json_extract(p.receipt_times,'$[' || s.key || ']') AS received_at
-  FROM boots b
-  JOIN packets p ON p.device_id=b.device_id AND p.batch_id=b.batch_id AND p.boot_id=b.boot_id
-  JOIN json_each(p.payload) s
-  WHERE b.device_id=?1 AND b.batch_id=?2
-  AND json_extract(s.value,'$.temperature.status')='valid'
-  ORDER BY b.synced DESC,b.first_id DESC,json_extract(s.value,'$.seq') DESC,
-    p.id DESC,CAST(s.key AS INTEGER) DESC LIMIT 1`
+const lastValidSql = `SELECT id,payload,receipt_times,received_at,last_valid_seq FROM packets
+  WHERE device_id=?1 AND batch_id=?2 AND last_valid_seq IS NOT NULL
+  AND boot_id=(
+    SELECT b.boot_id FROM boots b
+    WHERE b.device_id=?1 AND b.batch_id=?2
+    AND EXISTS(
+      SELECT 1 FROM packets p
+      WHERE p.device_id=b.device_id AND p.batch_id=b.batch_id AND p.boot_id=b.boot_id
+      AND p.last_valid_seq IS NOT NULL
+    )
+    ORDER BY b.synced DESC,b.first_id DESC LIMIT 1
+  )
+  ORDER BY last_valid_seq DESC,id DESC LIMIT 1`
 
 type AnalysisStats = {
   count: number
@@ -128,11 +138,12 @@ app.get(prefix + '/latest', async (c) => {
   if (!packet) return c.json(null)
   const samples = unpackPacket(packet)
   const latest = samples.reduce((best, item) => (item.record.seq > best.record.seq ? item : best))
-  const valid = await db.prepare(lastValidSql).bind(device, batch).first<Row>()
+  const valid = await db.prepare(lastValidSql).bind(device, batch).first<PacketRow>()
   if (!valid) return c.json({ latest, lastValid: null })
-  const { record, receivedAtMs, source } = received(valid, false)
-  if (!('temperature' in record) || record.temperature.status !== 'valid')
+  const validSample = unpackPacket(valid).find(({ record }) => record.seq === valid.last_valid_seq)
+  if (!validSample || validSample.record.temperature.status !== 'valid')
     throw new Error('有效读数损坏')
+  const { record, receivedAtMs, source } = validSample
   const lastValid = {
     bootId: record.bootId,
     seq: record.seq,
@@ -156,9 +167,9 @@ app.get(prefix + '/analysis', async (c) => {
   await known(db, device, batch)
   const { results } = await db
     .prepare(`SELECT payload,receipt_times,received_at FROM packets
-      WHERE device_id=? AND batch_id=? AND last_at_ms>=? AND first_at_ms<?
+      WHERE device_id=? AND batch_id=? AND first_at_ms>=? AND first_at_ms<? AND last_at_ms>=?
       ORDER BY first_at_ms,boot_id,id`)
-    .bind(device, batch, from, to)
+    .bind(device, batch, Math.max(0, from - 30_000), to, from)
     .all<PacketRow>()
   const samples = results
     .flatMap(unpackPacket)

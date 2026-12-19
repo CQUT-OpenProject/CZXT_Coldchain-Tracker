@@ -210,6 +210,26 @@ test('30 秒原始样本只写一行 D1，并可逐秒展开查询', async () =>
   )
 })
 
+test('同一投递跨越 30 秒时按时间分包，重复投递仍幂等', async () => {
+  const samples = [0, 40_000, 80_000].map((offset, seq) => ({
+    ...sample,
+    seq,
+    atMs: sample.atMs! + offset
+  }))
+  await write(samples, 123)
+  await write(samples, 456)
+  const packets = await db
+    .prepare('SELECT count(*) AS count,MAX(last_at_ms-first_at_ms) AS span FROM packets')
+    .first<{ count: number; span: number }>()
+  expect(packets).toEqual({ count: 3, span: 0 })
+  const result = await get(
+    'analysis?batchId=trip-01&fromMs=' + samples[0].atMs + '&toMs=' + (samples[2].atMs! + 1)
+  )
+  expect(result.recent.map(({ receivedAtMs }: { receivedAtMs: number }) => receivedAtMs)).toEqual([
+    123, 123, 123
+  ])
+})
+
 test('分析接口一次返回窗口统计、断点序列和近期样本', async () => {
   await write(
     examples.samples.items.map((item) => item.record),
