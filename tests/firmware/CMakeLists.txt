@@ -1,0 +1,42 @@
+cmake_minimum_required(VERSION 3.24)
+project(tracker_host C)
+include(FetchContent)
+FetchContent_Declare(littlefs
+    URL https://codeload.github.com/littlefs-project/littlefs/tar.gz/refs/tags/v2.11.3
+    URL_HASH SHA256=15521be8aaed133c453e7337714e029a9f62480ab41f59c4ba5d18297a076207)
+FetchContent_MakeAvailable(littlefs)
+add_library(ramfs STATIC
+    ${littlefs_SOURCE_DIR}/lfs.c
+    ${littlefs_SOURCE_DIR}/lfs_util.c
+    ${littlefs_SOURCE_DIR}/bd/lfs_rambd.c)
+target_include_directories(ramfs PUBLIC ${littlefs_SOURCE_DIR})
+set(src ../../firmware/src)
+add_executable(tracker_test main.c ${src}/tracker.c ${src}/inputs.c ${src}/records.c ${src}/windows.c ${src}/log.c)
+target_include_directories(tracker_test PRIVATE ${src})
+target_link_libraries(tracker_test PRIVATE ramfs)
+target_compile_features(tracker_test PRIVATE c_std_11)
+target_compile_options(tracker_test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+enable_testing()
+add_test(NAME acquisition COMMAND tracker_test)
+
+add_executable(flash_probe_test flash_probe_test.c ${src}/flash_probe.c
+    ${src}/bench_store.c ${src}/log.c ${src}/records.c)
+target_link_libraries(flash_probe_test PRIVATE ramfs)
+target_include_directories(flash_probe_test PRIVATE sdk ${src})
+target_compile_features(flash_probe_test PRIVATE c_std_11)
+target_compile_options(flash_probe_test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+add_test(NAME flash_probe COMMAND flash_probe_test)
+
+add_executable(wifi_frame_test wifi_frame_test.c ${src}/wifi_frame.c)
+target_include_directories(wifi_frame_test PRIVATE ${src})
+target_link_libraries(wifi_frame_test PRIVATE ramfs)
+target_compile_features(wifi_frame_test PRIVATE c_std_11)
+target_compile_options(wifi_frame_test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+add_test(NAME wifi_frame COMMAND wifi_frame_test)
+
+add_executable(cloud_test cloud_test.c ${src}/cloud_packet.c ${src}/records.c)
+target_include_directories(cloud_test PRIVATE ${src})
+target_link_libraries(cloud_test PRIVATE ramfs)
+target_compile_features(cloud_test PRIVATE c_std_11)
+target_compile_options(cloud_test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+add_test(NAME cloud_packet COMMAND cloud_test)
