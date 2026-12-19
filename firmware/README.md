@@ -48,7 +48,7 @@ vp run build:firmware
 
 ## 在同一容器内编译和烧录
 
-预览、探测和烧录任务构建工作镜像时，从 [CZXT_ws63flash Releases](https://github.com/CQUT-OpenProject/CZXT_ws63flash/releases) 下载固定版本 `v0.4.0` 的 `ws63flash-linux-amd64` 和 `SHA256SUMS`。安装前要求清单中只有一条对应摘要，校验 SHA-256 后再检查程序版本。下载或检查失败会停止构建。镜像构建完成后，容器运行时无需联网。普通 `vp run build:firmware` 仅使用 SDK 镜像。
+预览、探测和烧录任务构建工作镜像时，从 [CZXT_ws63flash Releases](https://github.com/CQUT-OpenProject/CZXT_ws63flash/releases) 下载固定版本 `v0.4.1` 的 `ws63flash-linux-amd64` 和 `SHA256SUMS`。安装前要求清单中只有一条对应摘要，校验 SHA-256 后再检查程序版本。下载或检查失败会停止构建。镜像构建完成后，容器运行时无需联网。普通 `vp run build:firmware` 仅使用 SDK 镜像。
 
 升级时先确认目标 Release 已发布，再更新 [安装脚本](toolchain/install-ws63flash.py) 的 `TAG`，执行 `vp run plan:firmware` 检查新版本。
 

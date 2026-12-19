@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from urllib.request import urlopen
 
-TAG = "v0.4.0"
+TAG = "v0.4.1"
 ASSET = "ws63flash-linux-amd64"
 BASE = f"https://github.com/CQUT-OpenProject/CZXT_ws63flash/releases/download/{TAG}"
 
