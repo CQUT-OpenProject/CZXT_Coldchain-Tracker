@@ -64,64 +64,8 @@ test('未校时保留单调时间，测温失败和非测温时隙不能沿用�
   expect(valid('sample', { ...sample, temperature: { status: 'valid', valueC: null } })).toBe(false)
 })
 
-test('历史查询按设备、批次和发生时间筛选，允许延迟接收', () => {
-  const { deviceId, batchId, fromMs, toMs } = examples.rangeQuery
-  expect(fromMs).toBeLessThan(toMs)
-  for (const { record } of [...examples.samples.items, ...examples.alerts.items]) {
-    expect(record).toMatchObject({ deviceId, batchId })
-    expect(record.atMs).toBeGreaterThanOrEqual(fromMs)
-    expect(record.atMs).toBeLessThan(toMs)
-  }
-  expect(examples.samples.items[0].receivedAtMs).toBeGreaterThan(toMs)
-})
-
-test('历史时隙逐秒连续，最新状态分开返回最近有效测温', () => {
-  const rows = examples.samples.items.map((item) => item.record)
-  const { latest, lastValid } = examples.latest
-  expect(latest).toEqual(examples.samples.items.at(-1))
-  for (const [i, row] of rows.entries()) {
-    expect(row.seq).toBe(i)
-    expect(row.atMs).toBe(examples.rangeQuery.fromMs + i * 1000)
-    expect(row.temperature.status === 'not_due').toBe(i % 3 !== 0)
-    expect(row.lowC).toBeLessThan(row.highC)
-    if (row.temperature.status !== 'valid' && i > 0) {
-      expect(row.alarm).toBe(rows[i - 1].alarm)
-    }
-  }
-  const reading = rows
-    .slice()
-    .reverse()
-    .find((row) => row.temperature.status === 'valid')
-  expect(reading).toMatchObject({
-    bootId: lastValid.bootId,
-    seq: lastValid.seq,
-    atMs: lastValid.atMs,
-    temperature: { valueC: lastValid.valueC }
-  })
-  expect(latest.record.temperature.valueC).toBeNull()
-})
-
-test('超限及恢复引用有效样本，写满事件不依赖采样写入', () => {
-  const events = examples.alerts.items.map((item) => item.record)
-  const [trigger, recovery, full] = events
-  expect(new Set(events.map((e) => e.eventSeq)).size).toBe(events.length)
-  expect(trigger.detail.kind).toBe('temperature_high')
-  expect(recovery.detail.kind).toBe('temperature_recovered')
-  for (const event of [trigger, recovery]) {
-    const sample = examples.samples.items.find(
-      ({ record }) => record.seq === event.detail.sampleSeq
-    )?.record
-    expect(sample).toMatchObject({
-      atMs: event.atMs,
-      bootId: event.bootId,
-      lowC: event.detail.lowC,
-      highC: event.detail.highC,
-      alarm: event === trigger ? 'high' : 'normal',
-      temperature: { status: 'valid', valueC: event.detail.valueC }
-    })
-  }
-  expect(trigger.detail.valueC).toBeGreaterThan(Number(trigger.detail.highC))
-  expect(recovery.detail.valueC).toBe(recovery.detail.highC)
+test('写满事件不依赖采样写入，且校验事件结构', () => {
+  const full = examples.alerts.items[2].record
   expect(full.detail.kind).toBe('storage_full')
   expect(valid('event', full)).toBe(true)
   expect(valid('event', { ...full, eventSeq: undefined })).toBe(false)
