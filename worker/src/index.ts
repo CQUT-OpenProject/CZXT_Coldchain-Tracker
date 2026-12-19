@@ -64,6 +64,7 @@ async function known(db: D1Database, device: string, batch?: string) {
 }
 
 type Row = { payload: string; received_at: number }
+type PacketRow = { payload: string; receipt_times: string; received_at: number }
 function received(row: Row, event: boolean) {
   const record = parseRecord(JSON.parse(row.payload))
   const isEvent = 'eventSeq' in record
@@ -71,24 +72,51 @@ function received(row: Row, event: boolean) {
   return { record, receivedAtMs: row.received_at, source: 'iotda' }
 }
 
-// 跨启动比较可信时间，全部未校时则取首次入库最晚的启动。启动内按序号选取。
-const latestSql = `WITH current AS (
-  SELECT payload,received_at,batch_id FROM records
-  WHERE device_id=?1 AND batch_id=?2 AND is_event=0 AND boot_id=(
-    SELECT boot_id FROM boots WHERE device_id=?1 AND batch_id=?2 ORDER BY synced DESC,first_id DESC LIMIT 1
-  ) ORDER BY seq DESC,id DESC LIMIT 1
-), valid AS (
-  SELECT payload,received_at FROM records WHERE id=(
-    SELECT (
-      SELECT id FROM records INDEXED BY valid_sample WHERE device_id=?1 AND boot_id=b.boot_id AND is_event=0
-      AND batch_id=(SELECT batch_id FROM current) AND json_extract(payload,'$.temperature.status')='valid'
-      ORDER BY seq DESC,id DESC LIMIT 1
-    ) AS valid_id FROM boots b WHERE b.device_id=?1 AND b.batch_id=?2 AND valid_id IS NOT NULL
-    ORDER BY synced DESC,first_id DESC LIMIT 1
+function unpackPacket(row: PacketRow) {
+  const values: unknown = JSON.parse(row.payload)
+  const receiptTimes: unknown = JSON.parse(row.receipt_times)
+  if (
+    !Array.isArray(values) ||
+    !Array.isArray(receiptTimes) ||
+    values.length < 1 ||
+    values.length !== receiptTimes.length ||
+    !uint(row.received_at)
   )
-)
-SELECT payload,received_at,0 AS part FROM current
-UNION ALL SELECT payload,received_at,1 AS part FROM valid ORDER BY part`
+    throw new Error('样本包内容无效')
+  return values.map((value, index) => {
+    const record = parseRecord(value)
+    if (!('seq' in record) || !uint(receiptTimes[index]))
+      throw new Error('样本包记录或接收时间无效')
+    return { record, receivedAtMs: receiptTimes[index] as number, source: 'iotda' }
+  })
+}
+
+const currentPacketSql = `SELECT payload,receipt_times,received_at FROM packets
+  WHERE device_id=?1 AND batch_id=?2 AND boot_id=(
+    SELECT boot_id FROM boots WHERE device_id=?1 AND batch_id=?2
+    ORDER BY synced DESC,first_id DESC LIMIT 1
+  ) ORDER BY last_seq DESC,id DESC LIMIT 1`
+
+const lastValidSql = `SELECT s.value AS payload,
+  json_extract(p.receipt_times,'$[' || s.key || ']') AS received_at
+  FROM boots b
+  JOIN packets p ON p.device_id=b.device_id AND p.batch_id=b.batch_id AND p.boot_id=b.boot_id
+  JOIN json_each(p.payload) s
+  WHERE b.device_id=?1 AND b.batch_id=?2
+  AND json_extract(s.value,'$.temperature.status')='valid'
+  ORDER BY b.synced DESC,b.first_id DESC,json_extract(s.value,'$.seq') DESC,
+    p.id DESC,CAST(s.key AS INTEGER) DESC LIMIT 1`
+
+type AnalysisStats = {
+  count: number
+  low: number
+  normal: number
+  high: number
+  failed: number
+  min: number | null
+  max: number | null
+  mean: number | null
+}
 
 app.get(prefix + '/latest', async (c) => {
   const batch = query(c.req.url, ['batchId']).get('batchId')
@@ -96,11 +124,13 @@ app.get(prefix + '/latest', async (c) => {
   const device = c.req.param('deviceId') ?? ''
   const db = c.env.DB
   await known(db, device, batch)
-  const { results } = await db.prepare(latestSql).bind(device, batch).all<Row>()
-  if (!results.length) return c.json(null)
-  const latest = received(results[0], false)
-  if (!results[1]) return c.json({ latest, lastValid: null })
-  const { record, receivedAtMs, source } = received(results[1], false)
+  const packet = await db.prepare(currentPacketSql).bind(device, batch).first<PacketRow>()
+  if (!packet) return c.json(null)
+  const samples = unpackPacket(packet)
+  const latest = samples.reduce((best, item) => (item.record.seq > best.record.seq ? item : best))
+  const valid = await db.prepare(lastValidSql).bind(device, batch).first<Row>()
+  if (!valid) return c.json({ latest, lastValid: null })
+  const { record, receivedAtMs, source } = received(valid, false)
   if (!('temperature' in record) || record.temperature.status !== 'valid')
     throw new Error('有效读数损坏')
   const lastValid = {
@@ -112,6 +142,80 @@ app.get(prefix + '/latest', async (c) => {
     source
   }
   return c.json({ latest, lastValid })
+})
+
+app.get(prefix + '/analysis', async (c) => {
+  const params = query(c.req.url, ['batchId', 'fromMs', 'toMs'])
+  const batch = params.get('batchId')
+  check(identifier(batch))
+  const from = decimal(params.get('fromMs'))
+  const to = decimal(params.get('toMs'))
+  check(from < to, 'fromMs 必须小于 toMs')
+  const device = c.req.param('deviceId') ?? ''
+  const db = c.env.DB
+  await known(db, device, batch)
+  const { results } = await db
+    .prepare(`SELECT payload,receipt_times,received_at FROM packets
+      WHERE device_id=? AND batch_id=? AND last_at_ms>=? AND first_at_ms<?
+      ORDER BY first_at_ms,boot_id,id`)
+    .bind(device, batch, from, to)
+    .all<PacketRow>()
+  const samples = results
+    .flatMap(unpackPacket)
+    .filter(
+      (item) =>
+        'seq' in item.record &&
+        item.record.atMs !== null &&
+        item.record.atMs >= from &&
+        item.record.atMs < to
+    )
+    .sort(
+      (left, right) =>
+        left.record.atMs! - right.record.atMs! ||
+        (left.record.bootId < right.record.bootId
+          ? -1
+          : left.record.bootId > right.record.bootId
+            ? 1
+            : 0) ||
+        ('seq' in left.record && 'seq' in right.record ? left.record.seq - right.record.seq : 0)
+    )
+
+  const series: Array<{ atMs: number; valueC: number | null }> = []
+  let previous: { atMs: number; bootId: string } | undefined
+  const stats: AnalysisStats = {
+    count: 0,
+    low: 0,
+    normal: 0,
+    high: 0,
+    failed: 0,
+    min: null,
+    max: null,
+    mean: null
+  }
+  let sum = 0
+  for (const { record } of samples) {
+    if (!('seq' in record)) continue
+    const atMs = record.atMs
+    if (atMs === null) continue
+    const temperature = record.temperature
+    if (temperature.status === 'failed') stats.failed++
+    if (temperature.status !== 'valid') continue
+    const valueC = temperature.valueC
+    if (valueC === null) throw new Error('有效温度缺少读数')
+    if (previous && (atMs - previous.atMs > 4500 || previous.bootId !== record.bootId))
+      series.push({ atMs: Math.floor((previous.atMs + atMs) / 2), valueC: null })
+    series.push({ atMs, valueC })
+    previous = { atMs, bootId: record.bootId }
+    stats.count++
+    sum += valueC
+    if (valueC < record.lowC) stats.low++
+    else if (valueC > record.highC) stats.high++
+    else stats.normal++
+    stats.min = stats.min === null ? valueC : Math.min(stats.min, valueC)
+    stats.max = stats.max === null ? valueC : Math.max(stats.max, valueC)
+  }
+  if (stats.count) stats.mean = sum / stats.count
+  return c.json({ stats, series, recent: samples.slice(-8).reverse() })
 })
 
 type Key = [number | null, string, number | null]
@@ -214,20 +318,24 @@ for (const path of ['samples', 'alerts']) {
     const db = c.env.DB
     await known(db, device, batch)
     const event = path === 'alerts'
-    const { results } = await db
-      .prepare(`SELECT payload,received_at FROM records
-      WHERE device_id=? AND batch_id=? AND is_event=? AND at_ms>=? AND at_ms<?
-      AND (at_ms,boot_id,seq) > (?,?,?) ORDER BY at_ms,boot_id,seq LIMIT ?`)
-      .bind(
-        device,
-        batch,
-        Number(event),
-        from,
-        to,
-        ...(page.after ?? [from, '', 0]),
-        page.limit + 1
-      )
-      .all<Row>()
+    const { results } = event
+      ? await db
+          .prepare(`SELECT payload,received_at FROM records
+          WHERE device_id=? AND batch_id=? AND is_event=1 AND at_ms>=? AND at_ms<?
+          AND (at_ms,boot_id,seq) > (?,?,?) ORDER BY at_ms,boot_id,seq LIMIT ?`)
+          .bind(device, batch, from, to, ...(page.after ?? [from, '', 0]), page.limit + 1)
+          .all<Row>()
+      : await db
+          .prepare(`SELECT s.value AS payload,
+          json_extract(p.receipt_times,'$[' || s.key || ']') AS received_at
+          FROM packets p,json_each(p.payload) s
+          WHERE p.device_id=? AND p.batch_id=?
+          AND p.last_at_ms>=? AND p.first_at_ms<?
+          AND json_extract(s.value,'$.atMs')>=? AND json_extract(s.value,'$.atMs')<?
+          AND (json_extract(s.value,'$.atMs'),p.boot_id,json_extract(s.value,'$.seq')) > (?,?,?)
+          ORDER BY json_extract(s.value,'$.atMs'),p.boot_id,json_extract(s.value,'$.seq') LIMIT ?`)
+          .bind(device, batch, from, to, from, to, ...(page.after ?? [from, '', 0]), page.limit + 1)
+          .all<Row>()
     const items = results.slice(0, page.limit).map((row) => received(row, event))
     const last = items[items.length - 1]?.record
     return c.json({

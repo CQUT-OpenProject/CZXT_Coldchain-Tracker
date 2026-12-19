@@ -101,13 +101,74 @@ export async function storeRecords(
   receivedAtMs: number
 ) {
   requireField(identifier(deviceId) && uint(receivedAtMs) && records.length > 0, 'delivery')
-  // 同键同内容跳过，不同内容触发 NOT NULL 约束，整个投递事务回滚。
-  const insert = db.prepare(`INSERT INTO records(payload,received_at) VALUES (?,?)
+  const parsed = records.map(parseRecord)
+  for (const record of parsed) requireField(record.deviceId === deviceId, 'deviceId')
+
+  const packets = new Map<
+    string,
+    {
+      batchId: string
+      bootId: string
+      volumeId: string
+      samples: Extract<ReturnType<typeof parseRecord>, { seq: number }>[]
+    }
+  >()
+  const events = parsed.filter((record) => 'eventSeq' in record)
+  for (const record of parsed) {
+    if ('eventSeq' in record) continue
+    const key = JSON.stringify([record.batchId, record.bootId, record.volumeId])
+    const packet = packets.get(key) ?? {
+      batchId: record.batchId,
+      bootId: record.bootId,
+      volumeId: record.volumeId,
+      samples: []
+    }
+    packet.samples.push(record)
+    packets.set(key, packet)
+  }
+
+  // 一包只占一行。相同内容重试保持首次接收时间；同键异文使整次投递回滚。
+  const insertPacket = db.prepare(`INSERT INTO packets(
+    device_id,batch_id,boot_id,volume_id,first_seq,last_seq,count,
+    first_at_ms,last_at_ms,payload,receipt_times,received_at
+  ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+  ON CONFLICT(device_id,batch_id,boot_id,first_seq) DO UPDATE SET payload=NULL
+    WHERE packets.payload<>excluded.payload OR packets.volume_id<>excluded.volume_id
+       OR packets.last_seq<>excluded.last_seq OR packets.count<>excluded.count`)
+  const insertEvent = db.prepare(`INSERT INTO records(payload,received_at) VALUES (?,?)
     ON CONFLICT DO UPDATE SET payload=NULL WHERE records.payload <> excluded.payload`)
-  const statements = records.map((value) => {
-    const record = parseRecord(value)
-    requireField(record.deviceId === deviceId, 'deviceId')
-    return insert.bind(JSON.stringify(record), receivedAtMs)
-  })
+  const statements = []
+  for (const packet of packets.values()) {
+    packet.samples.sort((left, right) => left.seq - right.seq)
+    requireField(packet.samples.length >= 1 && packet.samples.length <= 30, 'packet.count')
+    requireField(
+      packet.samples.every(
+        (sample, index) => index === 0 || sample.seq > packet.samples[index - 1].seq
+      ),
+      'packet.sequence'
+    )
+    const times = packet.samples
+      .map((sample) => sample.atMs)
+      .filter((time): time is number => time !== null)
+    statements.push(
+      insertPacket.bind(
+        deviceId,
+        packet.batchId,
+        packet.bootId,
+        packet.volumeId,
+        packet.samples[0].seq,
+        packet.samples[packet.samples.length - 1].seq,
+        packet.samples.length,
+        times.length ? Math.min(...times) : null,
+        times.length ? Math.max(...times) : null,
+        JSON.stringify(packet.samples),
+        JSON.stringify(packet.samples.map(() => receivedAtMs)),
+        receivedAtMs
+      )
+    )
+  }
+  for (const event of events) {
+    statements.push(insertEvent.bind(JSON.stringify(event), receivedAtMs))
+  }
   await db.batch(statements)
 }

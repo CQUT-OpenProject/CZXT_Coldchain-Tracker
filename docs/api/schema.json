@@ -317,6 +317,25 @@
       },
       "required": ["deviceId", "batchId", "fromMs", "toMs"]
     },
+    "analysisQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {
+          "$ref": "#/definitions/id"
+        },
+        "batchId": {
+          "$ref": "#/definitions/id"
+        },
+        "fromMs": {
+          "$ref": "#/definitions/uint"
+        },
+        "toMs": {
+          "$ref": "#/definitions/uint"
+        }
+      },
+      "required": ["deviceId", "batchId", "fromMs", "toMs"]
+    },
     "latest": {
       "anyOf": [
         {
@@ -420,6 +439,67 @@
         }
       },
       "required": ["items", "nextCursor"]
+    },
+    "analysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stats": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "$ref": "#/definitions/uint"
+            },
+            "low": {
+              "$ref": "#/definitions/uint"
+            },
+            "normal": {
+              "$ref": "#/definitions/uint"
+            },
+            "high": {
+              "$ref": "#/definitions/uint"
+            },
+            "failed": {
+              "$ref": "#/definitions/uint"
+            },
+            "min": {
+              "type": ["number", "null"]
+            },
+            "max": {
+              "type": ["number", "null"]
+            },
+            "mean": {
+              "type": ["number", "null"]
+            }
+          },
+          "required": ["count", "low", "normal", "high", "failed", "min", "max", "mean"]
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "atMs": {
+                "$ref": "#/definitions/uint"
+              },
+              "valueC": {
+                "type": ["number", "null"]
+              }
+            },
+            "required": ["atMs", "valueC"]
+          }
+        },
+        "recent": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/definitions/receivedSample"
+          }
+        }
+      },
+      "required": ["stats", "series", "recent"]
     },
     "alerts": {
       "type": "object",

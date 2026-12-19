@@ -22,7 +22,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   await db.exec(
-    "DELETE FROM records; DELETE FROM boots; DELETE FROM operations; DELETE FROM batches; DELETE FROM devices; INSERT INTO devices(device_id) VALUES ('demo-01');"
+    "DELETE FROM records; DELETE FROM packets; DELETE FROM boots; DELETE FROM operations; DELETE FROM batches; DELETE FROM devices; INSERT INTO devices(device_id) VALUES ('demo-01');"
   )
   await db
     .prepare(
@@ -57,7 +57,9 @@ test('空设备、未知批次和非法条件分开处理', async () => {
     'samples',
     'samples' + range + '&fromMs=2',
     'alerts' + range.replace('1797465610000', '0'),
-    'samples' + range + '&limit=1e1'
+    'samples' + range + '&limit=1e1',
+    'analysis' + range + '&limit=1',
+    'analysis?batchId=trip-01&fromMs=1&toMs=1'
   ]) {
     expect((await get(path, 400)).error.code).toBe('INVALID_QUERY')
   }
@@ -153,11 +155,84 @@ test('投递前校验所有记录，拒绝错误温度、阈值、额外字段�
 
 test('读取损坏记录返回错误且不泄露内部细节', async () => {
   await db
-    .prepare('INSERT INTO records(payload,received_at) VALUES (?,0)')
-    .bind(JSON.stringify({ ...sample, alarm: 'broken' }))
+    .prepare(`INSERT INTO packets(
+      device_id,batch_id,boot_id,volume_id,first_seq,last_seq,count,
+      first_at_ms,last_at_ms,payload,receipt_times,received_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,0)`)
+    .bind(
+      device,
+      sample.batchId,
+      sample.bootId,
+      sample.volumeId,
+      sample.seq,
+      sample.seq,
+      1,
+      sample.atMs,
+      sample.atMs,
+      JSON.stringify([{ ...sample, alarm: 'broken' }]),
+      '[0]'
+    )
     .run()
   const error = await get('latest', 500)
   expect(error).toEqual({ error: { code: 'INTERNAL_ERROR', message: '查询失败' } })
+})
+
+test('30 秒原始样本只写一行 D1，并可逐秒展开查询', async () => {
+  const samples = Array.from({ length: 30 }, (_, index) => ({
+    ...sample,
+    seq: 500 + index,
+    atMs: sample.atMs! + index * 1000,
+    temperature: { status: 'not_due', valueC: null },
+    alarm: 'normal'
+  }))
+  await write(samples, 123)
+  const packet = await db
+    .prepare('SELECT count(*) AS count FROM packets')
+    .first<{ count: number }>()
+  expect(packet?.count).toBe(1)
+  const records = await db
+    .prepare('SELECT count(*) AS count FROM records')
+    .first<{ count: number }>()
+  expect(records?.count).toBe(0)
+  const result = await get(
+    'samples?batchId=trip-01&fromMs=' +
+      samples[0].atMs +
+      '&toMs=' +
+      (samples[29].atMs! + 1) +
+      '&limit=30'
+  )
+  expect(result.items).toHaveLength(30)
+  expect(result.items.map((item: { record: { seq: number } }) => item.record.seq)).toEqual(
+    samples.map((item) => item.seq)
+  )
+  expect(new Set(result.items.map((item: { receivedAtMs: number }) => item.receivedAtMs))).toEqual(
+    new Set([123])
+  )
+})
+
+test('分析接口一次返回窗口统计、断点序列和近期样本', async () => {
+  await write(
+    examples.samples.items.map((item) => item.record),
+    123
+  )
+  expect(await get('analysis' + range)).toEqual({
+    stats: {
+      count: 2,
+      low: 0,
+      normal: 1,
+      high: 1,
+      failed: 1,
+      min: 8,
+      max: 9,
+      mean: 8.5
+    },
+    series: [
+      { atMs: sample.atMs, valueC: 9 },
+      { atMs: sample.atMs! + 3000, valueC: null },
+      { atMs: sample.atMs! + 6000, valueC: 8 }
+    ],
+    recent: examples.samples.items.map((item) => ({ ...item, receivedAtMs: 123 })).reverse()
+  })
 })
 
 test('补传更新启动时间上界，重复和更早的采样不降低上界', async () => {
