@@ -83,6 +83,13 @@ export function BatchControl({ refresh }: { refresh: () => void }) {
       applied: '设备已确认',
       expired: '操作未生效'
     }[last.status]
+  const feedback =
+    notice ||
+    (online && !device?.writable
+      ? '设备存储暂不可写'
+      : status
+        ? status + ' · ' + (last?.batchId ?? '结束运输')
+        : '')
   return (
     <section className="batch-control" aria-label="批次管理">
       <div>
@@ -98,14 +105,11 @@ export function BatchControl({ refresh }: { refresh: () => void }) {
               : '设备状态未知'}
           </strong>
         </Space>
-        <div role="status" className="batch-feedback">
-          {notice ||
-            (online && !device?.writable
-              ? '设备存储暂不可写'
-              : status
-                ? status + ' · ' + (last?.batchId ?? '结束运输')
-                : '仅在线可操作，变更对所有访客生效')}
-        </div>
+        {feedback && (
+          <div role="status" className="batch-feedback">
+            {feedback}
+          </div>
+        )}
       </div>
       <Space wrap>
         <Input
@@ -143,7 +147,6 @@ export function BatchControl({ refresh }: { refresh: () => void }) {
         <p>
           {confirm?.from ?? '空闲'} → {confirm?.to ?? '结束运输'}
         </p>
-        <p>所有访客都会看到本次变更。设备将在下一个 30 秒采样窗口切换，断线后不会自动重试。</p>
       </Modal>
     </section>
   )
