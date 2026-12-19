@@ -1,4 +1,4 @@
-// A normal batch spans 30 seconds. Allow for delivery and polling latency.
+// 常规批次跨度为 30 秒，这里预留传输与轮询延迟余量。
 export function reportStatus(
   now: number,
   receivedAt?: number,

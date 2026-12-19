@@ -65,7 +65,7 @@ errcode_t uapi_sfc_reg_read(uint32_t addr, uint8_t *dst, uint32_t size)
     return ERRCODE_SUCC;
 }
 
-// Corrupt one payload byte, leaving the LittleFS metadata intact.
+// 损坏 1 字节载荷，保持 LittleFS 元数据完整。
 static size_t flip_payload(const char *marker)
 {
     const size_t size = strlen(marker);
@@ -143,7 +143,7 @@ static void storage(void)
         for (unsigned i = 0; i < 10; ++i) w.ticks[i].sample.seq = w.first_seq + i;
         BatchLog before = log;
         if (batch == LOG_CAPACITY) {
-            // Fail after creating the temporary file, before committing its data.
+            // 模拟临时文件创建后、数据提交前的写入失败。
             fail_at = mutations + 3;
             assert(bench_batches(&log, &config, &w) == LFS_ERR_IO);
             fail_at = UINT32_MAX;
@@ -207,7 +207,7 @@ static void storage(void)
     assert(!volume_save(0, &v));
     assert(volume_retire(0, &old_volume) == LFS_ERR_INVAL);
     assert(!volume_load(0, &loaded) && loaded.samples[0].seq == 123);
-    // Simulate failure after the atomic confirmation rename, before removal.
+    // 模拟原子确认重命名完成后、删除前的失败。
     fail_at = mutations + 1;
     assert(volume_retire(0, &v) == LFS_ERR_IO);
     fail_at = UINT32_MAX;
