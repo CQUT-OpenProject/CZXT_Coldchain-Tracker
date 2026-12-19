@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs'
-import { getPlatformProxy } from 'wrangler'
+import { createTestHarness } from 'wrangler'
 import { beforeAll, afterAll, beforeEach, expect, test, vi } from 'vite-plus/test'
 import app from '../worker/src/index'
 import { storeRecords } from '../worker/src/records'
@@ -14,18 +13,16 @@ const event = examples.alerts.items[0].record
 const write = (records, time = 100) => storeRecords(db, device, records, time)
 
 beforeAll(async () => {
-  platform = await getPlatformProxy({ persist: false })
-  db = platform.env.DB
-  const sql = readFileSync('worker/migrations/0001_records.sql', 'utf8')
-  for (const statement of sql
-    .split(/\n\n+/)
-    .map((s) => s.trim())
-    .filter(Boolean))
-    await db.prepare(statement).run()
-  await db.prepare("INSERT INTO devices VALUES ('demo-01')").run()
+  platform = createTestHarness({ workers: [{ configPath: './wrangler.jsonc' }] })
+  await platform.listen()
+  const worker = platform.getWorker()
+  await worker.applyD1Migrations('DB')
+  db = (await worker.getEnv()).DB
 })
 beforeEach(async () => {
-  await db.exec('DELETE FROM records; DELETE FROM boots; DELETE FROM batches;')
+  await db.exec(
+    "DELETE FROM records; DELETE FROM boots; DELETE FROM operations; DELETE FROM batches; DELETE FROM devices; INSERT INTO devices(device_id) VALUES ('demo-01');"
+  )
   await db
     .prepare(
       "INSERT INTO batches(device_id,batch_id,started_at) VALUES ('demo-01','trip-01',1797465600000)"
@@ -33,10 +30,11 @@ beforeEach(async () => {
     .run()
 })
 afterAll(async () => {
-  await platform?.dispose()
+  await platform?.close()
 })
 async function get(path, status = 200) {
-  const response = await app.request(base + path, {}, platform.env)
+  if (path === 'latest') path += '?batchId=trip-01'
+  const response = await app.request(base + path, {}, { DB: db })
   const body = await response.json()
   expect(response.status, JSON.stringify(body)).toBe(status)
   return body
@@ -48,7 +46,9 @@ test('空设备、未知批次和非法条件分开处理', async () => {
   expect((await get('alerts' + range.replace('trip-01', 'other'), 404)).error.code).toBe(
     'NOT_FOUND'
   )
-  expect((await app.request('/api/v1/devices/unknown/latest', {}, platform.env)).status).toBe(404)
+  expect(
+    (await app.request('/api/v1/devices/unknown/latest?batchId=trip-01', {}, { DB: db })).status
+  ).toBe(404)
   for (const path of [
     'latest?x=1',
     'batches?limit=201',
@@ -117,7 +117,7 @@ test('同一毫秒按完整键翻页，游标绑定路径与时间范围', async
 test('批次按时间降序，同一开始时间按标识排序，未知时间跨页排末尾', async () => {
   await db
     .prepare(
-      "INSERT INTO batches(device_id,batch_id,started_at) VALUES ('demo-01','z',NULL),('demo-01','b',NULL),('demo-01','a',1797465600000)"
+      "INSERT INTO batches(device_id,batch_id,started_at,status) VALUES ('demo-01','z',NULL,'closed'),('demo-01','b',NULL,'closed'),('demo-01','a',1797465600000,'closed')"
     )
     .run()
   const ids = []
@@ -131,9 +131,10 @@ test('批次按时间降序，同一开始时间按标识排序，未知时间�
 })
 
 test('新批次无有效读数时不会沿用上一批温度', async () => {
+  await db.exec("UPDATE batches SET status='closed'")
   await db.prepare("INSERT INTO batches(device_id,batch_id) VALUES ('demo-01','next')").run()
   await write([sample, { ...examples.latest.latest.record, batchId: 'next' }])
-  const latest = await get('latest')
+  const latest = await get('latest?batchId=next')
   expect(latest.latest.record.batchId).toBe('next')
   expect(latest.lastValid).toBeNull()
 })
@@ -208,6 +209,22 @@ test('仅允许已签名且与设备和主题匹配的上报，重复消息幂�
       },
       { DB: db, IOTDA_PUSH_TOKEN: token, ...config }
     )
+  const state = {
+    ...examples.deviceReport,
+    atMs: Date.now(),
+    version: 0,
+    effectiveAtMs: 0,
+    batchId: null,
+    operationId: null
+  }
+  await db.exec("UPDATE batches SET status='closed'")
+  expect((await send({ state }, 'bad')).status).toBe(401)
+  expect((await send({ state, records: [sample] })).status).toBe(400)
+  expect((await send({ state: { ...state, session: 'bad' } })).status).toBe(400)
+  expect((await send({ state: { ...state, atMs: Date.now() - 26000 } })).status).toBe(200)
+  expect((await get('state')).online).toBe(false)
+  expect((await send({ state })).status).toBe(200)
+  expect((await get('state')).online).toBe(true)
   expect((await send([sample], 'bad')).status).toBe(401)
   expect((await send([sample], signature, 'other')).status).toBe(400)
   expect((await send([{ ...sample, deviceId: 'other' }])).status).toBe(400)
@@ -282,4 +299,122 @@ test('封卷按原文确认，重复、混卷和异文不能误确认', async ()
     ])
   ).rejects.toThrow()
   expect((await get('samples' + range)).items).toHaveLength(2)
+})
+
+const command = (id, batchId, expectedVersion = 0) =>
+  app.request(
+    base + 'operations',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ operationId: id.repeat(32), batchId, expectedVersion })
+    },
+    {
+      DB: db,
+      IOTDA_API_ENDPOINT: 'https://iotda.cn-north-4.myhuaweicloud.com',
+      IOTDA_PROJECT_ID: 'a'.repeat(32),
+      IOTDA_ACCESS_KEY: 'test',
+      IOTDA_SECRET_KEY: 'test'
+    }
+  )
+
+test('仅在线执行，竞争操作只下发一次，重连对账后允许结束，旧卷可补传', async () => {
+  const { reconcile } = await import('../worker/src/management')
+  await db.exec("DELETE FROM batches WHERE status='active'")
+  expect((await command('a', 'A')).status).toBe(409)
+  const now = Date.now()
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const down = vi.fn(async () => new Response(null, { status: 201 }))
+  vi.stubGlobal('fetch', down)
+  const state = {
+    session: '0'.repeat(16),
+    batchId: null,
+    version: 0,
+    operationId: null,
+    effectiveAtMs: 0,
+    atMs: now,
+    writable: true
+  }
+  try {
+    await reconcile(db, device, state, now)
+    expect((await command('a', 'board-diagnostics')).status).toBe(400)
+    const posts = await Promise.all([command('a', 'A'), command('a', 'A')])
+    expect(posts.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 202])
+    expect((await command('b', 'B')).status).toBe(409)
+    expect(down).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(down.mock.calls[0][1].body)).toEqual({
+      message: 'B1:' + state.session + ':0:' + 'a'.repeat(32) + ':' + (now + 40000) + ':A:',
+      ttl: 0
+    })
+    expect((await get('state')).batchId).toBeNull()
+    const update = async (version, batchId, id, offset) => {
+      Date.now.mockReturnValue(now + offset)
+      Object.assign(state, {
+        version,
+        batchId,
+        operationId: id.repeat(32),
+        atMs: now + offset,
+        effectiveAtMs: now + offset
+      })
+      await reconcile(db, device, state, Date.now())
+    }
+    await update(1, 'A', 'a', 1000)
+    expect((await command('b', 'B', 1)).status).toBe(429)
+    Date.now.mockReturnValue(now + 10000)
+    expect((await command('b', 'B', 1)).status).toBe(202)
+    Date.now.mockReturnValue(now + 51000)
+    expect((await get('operations/' + 'b'.repeat(32))).status).toBe('uncertain')
+    await reconcile(
+      db,
+      device,
+      {
+        ...state,
+        session: 'f'.repeat(16),
+        version: 2,
+        batchId: 'B',
+        operationId: 'b'.repeat(32),
+        effectiveAtMs: now + 30000,
+        atMs: Date.now()
+      },
+      Date.now()
+    )
+    expect((await get('state')).batchId).toBe('B')
+    await write([
+      { ...sample, batchId: 'A' },
+      { ...sample, batchId: 'board-diagnostics', seq: 999 }
+    ])
+    expect(await get('latest?batchId=B')).toBeNull()
+    expect((await command('c', null, 2)).status).toBe(202)
+    await update(3, null, 'c', 60000)
+    expect((await get('batches')).items.map((b) => [b.batchId, b.status])).toEqual([
+      ['B', 'closed'],
+      ['A', 'closed']
+    ])
+    expect((await command('d', 'C', 3)).status).toBe(202)
+    Date.now.mockReturnValue(now + 101000)
+    await reconcile(db, device, { ...state, atMs: Date.now() }, Date.now())
+    expect((await get('state')).last.status).toBe('expired')
+  } finally {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('超过一百个批次仍能翻页，诊断批次不可见', async () => {
+  await db.exec(
+    "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<101) INSERT INTO batches(device_id,batch_id,status,started_at) SELECT 'demo-01','b'||x,'closed',x FROM n;"
+  )
+  const page = await get('batches?limit=100')
+  expect(page.items).toHaveLength(100)
+  expect((await get('batches?cursor=' + page.nextCursor)).items).toHaveLength(2)
+})
+test('IoTDA 请求体大小边界', async () => {
+  for (const size of [65536, 65537]) {
+    const r = await app.request(
+      '/iotda/messages',
+      { method: 'POST', headers: { 'content-length': String(size) }, body: ' '.repeat(size) },
+      { DB: db, IOTDA_PUSH_TOKEN: 'a'.repeat(32) }
+    )
+    expect(r.status).toBe(size === 65536 ? 401 : 413)
+  }
 })

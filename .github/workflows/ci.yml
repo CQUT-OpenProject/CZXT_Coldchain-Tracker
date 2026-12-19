@@ -41,8 +41,12 @@ jobs:
           fi
           git diff --name-only --no-renames "$BASE" HEAD > "$RUNNER_TEMP/changes"
           for platform in android firmware; do
-            pattern="^($platform/|\.github/workflows/ci\.yml$)"
+            pattern="^(docs/api/|$platform/|\.github/workflows/ci\.yml$)"
+            if [[ "$platform" == android ]]; then
+              pattern+="|^web/"
+            fi
             if [[ "$platform" == firmware ]]; then
+              pattern+="|^(tests/firmware/|worker/src/)"
               pattern+="|^(scripts/build-firmware\.mjs|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.node-version|\.gitattributes)$"
             fi
             if grep -Eq "$pattern" "$RUNNER_TEMP/changes"; then
@@ -56,8 +60,16 @@ jobs:
           run-install: false
       - run: vp install --frozen-lockfile
       - run: vp check
+      - run: vp run typecheck
       - run: vp test
       - run: vp run build
+      - name: Check desktop and narrow layouts
+        run: |
+          VITE_DEVICE_ID=demo-01 vp run dev &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:5173/ >/dev/null
+          vp run test:web
       - run: vp run test:firmware
       - run: python3 tests/firmware/provision_test.py
 
@@ -90,6 +102,14 @@ jobs:
           cd build/ws63/output-*
           sha256sum --check SHA256SUMS
           test -s plan.json
+          node -e "const p=require('./plan.json');const [i]=p.plan;if(!p.dry_run||p.chip_erase_planned||p.plan.length!==1||i.address!==0x230000||i.address+i.erase_size>0x470000)process.exit(1)"
+      - name: Test fixed SDK LittleFS
+        run: |
+          mkdir -p build/sdk-lfs
+          tar xf build/ws63/*.tar -C build/sdk-lfs --strip-components=3 open_source/littlefs/v2.5.0
+          cmake -S tests/firmware -B build/host-sdk -DSDK_LFS="$PWD/build/sdk-lfs"
+          cmake --build build/host-sdk
+          ctest --test-dir build/host-sdk --output-on-failure
 
   android:
     name: Android debug APK
@@ -104,7 +124,7 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
           cache: gradle
           cache-dependency-path: |
             android/**/*.gradle.kts
@@ -112,5 +132,5 @@ jobs:
       - name: Install Android SDK packages
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
-      - run: ./gradlew --no-daemon --build-cache :app:assembleDebug
+      - run: ./gradlew --no-daemon --build-cache :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
         working-directory: android

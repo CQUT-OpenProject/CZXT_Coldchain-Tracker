@@ -1,0 +1,176 @@
+import { z } from 'zod'
+
+const deviceId = (import.meta.env.VITE_DEVICE_ID ?? '').trim()
+export const api = deviceId ? `/api/v1/devices/${encodeURIComponent(deviceId)}` : ''
+const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
+const uint = z.int().nonnegative()
+const time = uint.nullable()
+const base = {
+  deviceId: z.literal(deviceId),
+  batchId: id,
+  bootId: id,
+  atMs: time,
+  volumeId: id,
+  uptimeMs: uint
+}
+const sample = z.strictObject({
+  ...base,
+  seq: uint,
+  temperature: z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('valid'), valueC: z.number() }),
+    z.strictObject({ status: z.enum(['not_due', 'failed']), valueC: z.null() })
+  ]),
+  door: z.enum(['open', 'closed', 'error']),
+  alarm: z.enum(['unknown', 'normal', 'low', 'high']),
+  lowC: z.number(),
+  highC: z.number(),
+  storage: z.enum(['ok', 'full', 'error'])
+})
+const event = z.strictObject({
+  ...base,
+  eventSeq: uint,
+  detail: z.union([
+    z.strictObject({ kind: z.enum(['storage_full', 'storage_recovered']) }),
+    z.strictObject({
+      kind: z.enum(['temperature_low', 'temperature_high', 'temperature_recovered']),
+      sampleSeq: uint,
+      valueC: z.number(),
+      lowC: z.number(),
+      highC: z.number()
+    })
+  ])
+})
+const metadata = { receivedAtMs: uint, source: z.literal('iotda') }
+const received = z.strictObject({ ...metadata, record: sample })
+const alert = z.strictObject({ ...metadata, record: event })
+const latest = z
+  .strictObject({
+    latest: received,
+    lastValid: z
+      .strictObject({ ...metadata, bootId: id, seq: uint, atMs: time, valueC: z.number() })
+      .nullable()
+  })
+  .nullable()
+const batch = z.strictObject({
+  deviceId: z.literal(deviceId),
+  batchId: id,
+  status: z.enum(['active', 'closed']),
+  startedAtMs: time,
+  endedAtMs: time
+})
+const operation = z.object({
+  operationId: z.string().regex(/^[a-f0-9]{32}$/),
+  expectedVersion: uint,
+  batchId: id.nullable(),
+  status: z.enum(['pending', 'uncertain', 'applied', 'expired']),
+  submitted: uint,
+  expiresAtMs: uint,
+  effectiveAtMs: time,
+  sent: z.boolean().optional()
+})
+const state = z.strictObject({
+  online: z.boolean(),
+  writable: z.boolean(),
+  remainingMs: uint.max(25000),
+  batchId: id.nullable(),
+  version: uint,
+  last: operation.nullable()
+})
+export type DeviceState = z.infer<typeof state> & { until: number }
+export type LatestResponse = z.infer<typeof latest>
+export type Batch = z.infer<typeof batch>
+export type SampleRecord = z.infer<typeof sample>
+export type EventRecord = z.infer<typeof event>
+export type Temperature = SampleRecord['temperature']
+export type Received<T> = { record: T; receivedAtMs: number; source: 'iotda' }
+
+async function request<T>(path: string, schema: z.ZodType<T>, signal: AbortSignal, body?: string) {
+  const response = await fetch(api + path, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    cache: 'no-store',
+    ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body } : {})
+  })
+  const json: unknown = await response.json().catch(() => undefined)
+  if (!response.ok) {
+    const error = z.object({ error: z.object({ message: z.string() }) }).safeParse(json)
+    throw new Error(
+      error.success ? error.data.error.message : '服务请求失败 (' + response.status + ')'
+    )
+  }
+  const data = schema.safeParse(json)
+  if (!data.success) throw new Error('服务器数据格式异常，请刷新')
+  return data.data
+}
+async function pages<T>(path: string, item: z.ZodType<T>, signal: AbortSignal) {
+  const schema = z.strictObject({
+    items: z.array(item),
+    nextCursor: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,512}$/)
+      .nullable()
+  })
+  const rows: T[] = []
+  const seen = new Set<string>()
+  let cursor = ''
+  do {
+    const page = await request(path + cursor, schema, signal)
+    rows.push(...page.items)
+    cursor = page.nextCursor ? '&cursor=' + page.nextCursor : ''
+    if (seen.has(cursor)) throw new Error('分页游标重复')
+    seen.add(cursor)
+  } while (cursor)
+  return rows
+}
+
+export async function readState(signal: AbortSignal) {
+  const start = Date.now()
+  const data = await request('/state', state, signal)
+  return { ...data, until: start + data.remainingMs }
+}
+export function submit(expectedVersion: number, batchId: string | null) {
+  const operationId = crypto.randomUUID().replaceAll('-', '')
+  return request(
+    '/operations',
+    operation,
+    AbortSignal.timeout(12000),
+    JSON.stringify({ operationId, expectedVersion, batchId })
+  )
+}
+export async function readOverview(selection: string, minutes: number, signal: AbortSignal) {
+  const batches = await pages('/batches?limit=200', batch, signal)
+  if (selection && !batches.some((b) => b.batchId === selection)) throw new Error('所选批次不存在')
+  const selected =
+    batches.find((b) => b.batchId === selection) ??
+    batches.find((b) => b.status === 'active') ??
+    batches[0]
+  if (!selected)
+    return { batches, latest: null, samples: [], alerts: [], windowEnd: 0, selected: '' }
+  const batchId = selected.batchId
+  const current = await request('/latest?batchId=' + batchId, latest, signal)
+  const windowEnd = selected.endedAtMs ?? Date.now()
+  const range =
+    '?batchId=' +
+    batchId +
+    '&fromMs=' +
+    Math.max(0, windowEnd + 1 - minutes * 60000) +
+    '&toMs=' +
+    (windowEnd + 1) +
+    '&limit=200'
+  const [samples, alerts] = await Promise.all([
+    pages('/samples' + range, received, signal),
+    pages('/alerts' + range, alert, signal)
+  ])
+  if (
+    (current && current.latest.record.batchId !== batchId) ||
+    [...samples, ...alerts].some((r) => r.record.batchId !== batchId)
+  )
+    throw new Error('批次不匹配')
+  return {
+    batches,
+    latest: current,
+    samples: samples.reverse(),
+    alerts: alerts.reverse(),
+    windowEnd,
+    selected: batchId
+  }
+}
