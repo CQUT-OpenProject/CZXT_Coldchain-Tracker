@@ -12,12 +12,12 @@ typedef enum { TOO_LOW, TOO_HIGH, RECOVERED, DISK_FULL, DISK_RECOVERED } EventKi
 
 typedef struct {
     uint64_t uptime_ms;
-    int64_t utc_ms;  // -1 until synchronized
+    int64_t utc_ms;  // 校时前为 -1
 } Stamp;
 
 typedef struct {
     const char *device, *batch, *boot, *volume;
-    int low10, high10;  // tenths of a degree Celsius
+    int low10, high10;  // 单位为 0.1 摄氏度
     int open_level;
     unsigned debounce_ms;
 } Config;
@@ -50,13 +50,13 @@ typedef struct {
     Sample latest, last_valid;
 } Tracker;
 
-// Single owner. Keep configuration strings unchanged until all records are encoded.
+// 仅由单一任务持有；在全部记录完成编码前保持配置字符串不变。
 bool tracker_init(Tracker *t, Config config, uint64_t origin_ms);
 void tracker_opto(Tracker *t, uint64_t now_ms, int level);
 bool dht11_decode(const uint8_t frame[5], int *temp10);
 void route_position(uint64_t elapsed_ms, int *lat_e6, int *lon_e6);
 
-// Board input adapter. GPIO assignment and polarity live in board_inputs.c.
+// 板级输入适配接口；GPIO 分配与极性集中在 board_inputs.c。
 bool board_inputs_init(void);
 bool board_read_dht11(void *context, uint8_t frame[5]);
 int board_read_opto(void);
@@ -71,6 +71,6 @@ typedef struct {
 bool tracker_tick(Tracker *t, Stamp now, ReadFrame read, void *context, Tick *out);
 bool tracker_storage(Tracker *t, Stamp now, Storage state, Event *out);
 
-// A complete sample/event is returned or zero on insufficient space.
+// 空间足够时返回完整采样或事件字节数，否则返回 0。
 size_t sample_json(const Config *config, const Sample *sample, char *dst, size_t size);
 size_t event_json(const Config *config, const Event *event, char *dst, size_t size);

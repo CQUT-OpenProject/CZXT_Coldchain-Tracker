@@ -11,7 +11,7 @@ bool dht11_decode(const uint8_t frame[5], int *temp10)
     return true;
 }
 
-// Poll faster than the debounce interval. An I/O fault cancels pending edges.
+// 轮询频率高于去抖间隔；I/O 故障时取消未决边沿。
 void tracker_opto(Tracker *t, uint64_t now_ms, int level)
 {
     if (level != 0 && level != 1) {
@@ -28,7 +28,7 @@ void tracker_opto(Tracker *t, uint64_t now_ms, int level)
     }
 }
 
-// Synthetic out-and-back route, one minute per leg. Never infer position from a sensor.
+// 模拟往返路线（单程 1 分钟），不得根据传感器推断位置。
 void route_position(uint64_t elapsed_ms, int *lat_e6, int *lon_e6)
 {
     int step = (int)((elapsed_ms / 1000) % 120);

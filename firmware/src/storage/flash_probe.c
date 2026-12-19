@@ -6,7 +6,7 @@
 #include <stddef.h>
 
 
-// Relative offsets from the pinned SDK's param_sector.json.
+// 相对偏移取自固定版本 SDK 的 param_sector.json。
 static const struct {
     partition_ids_t id;
     uint32_t offset, size;

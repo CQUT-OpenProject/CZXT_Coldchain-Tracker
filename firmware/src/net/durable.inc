@@ -1,5 +1,5 @@
-// Included by cloud_task.c in the durable build. Only the journal task mutates files.
-// Ownership moves writer -> network -> writer via the state transitions below.
+// 持久化构建时由 cloud_task.c 包含；仅日志任务修改文件。
+// 所有权通过下方状态转换在写入任务 -> 网络任务 -> 写入任务间流转。
 #include "lfs.h"
 #include <inttypes.h>
 #include <sys/select.h>
@@ -76,7 +76,7 @@ static int journal_task(void *arg)
     static Volume current;
     Tick tick;
     for (;;) {
-        unsigned free_slot = LOG_CAPACITY;
+        unsigned free_slot = LOG_CAPACITY, free_count = 0;
         for (unsigned i = 0; i < LOG_CAPACITY; ++i) {
             if (phase(i) == CONFIRMED) {
                 rc = volume_retire(i, &ring[i].data);
@@ -86,16 +86,21 @@ static int journal_task(void *arg)
                 ring[i].receipt[0] = 0;
                 transfer(i, EMPTY);
             }
-            if (phase(i) == EMPTY) free_slot = i;
+            if (phase(i) == EMPTY) {
+                free_slot = i;
+                ++free_count;
+            }
         }
-        if (free_slot == LOG_CAPACITY) {
+        if (!free_count) {
             status_update(STORE_FULL);
             osal_msleep(100);
             continue;
         }
-        status_update(STORE_OK);
+        // 写满恢复时仅在至少有 2 个空闲槽或待写队列排空后再切回正常，避免积压立即回填导致告警抖动。
+        if (cloud_storage() != STORE_FULL || free_count >= 2) status_update(STORE_OK);
         unsigned size = sizeof(tick);
         if (!waiting && osal_msg_queue_read_copy(samples, &tick, &size, 0)) {
+            status_update(STORE_OK);
             osal_msleep(50);
             continue;
         }

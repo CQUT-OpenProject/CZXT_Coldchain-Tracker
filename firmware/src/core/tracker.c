@@ -44,7 +44,7 @@ bool tracker_tick(Tracker *t, Stamp now, ReadFrame read, void *context, Tick *ou
     if (seq < t->next_seq) {
         return false;
     }
-    // Leave skipped slots missing. Never issue catch-up reads back-to-back.
+    // 跳过的时隙保持缺失，不得背靠背补采。
     t->next_seq = seq + 1;
     Alarm previous = t->latest.alarm;
     Sample s = { .time = now, .seq = seq, .door = t->door, .storage = t->storage,
@@ -53,7 +53,7 @@ bool tracker_tick(Tracker *t, Stamp now, ReadFrame read, void *context, Tick *ou
     *out = (Tick){0};
     if (now.uptime_ms >= t->next_read_ms) {
         uint8_t frame[5];
-        // Stay on the original grid, but keep >2 s between actual attempts.
+        // 保持在原 3 秒网格上，并保证相邻实际测温间隔大于 2 秒。
         t->next_read_ms = t->origin_ms + (elapsed / 3000 + 1) * 3000;
         if (t->next_read_ms - now.uptime_ms <= 2000) {
             t->next_read_ms += 3000;
@@ -75,7 +75,7 @@ bool tracker_tick(Tracker *t, Stamp now, ReadFrame read, void *context, Tick *ou
     return true;
 }
 
-// Called by the owner on storage completion, independent of the next sample.
+// 由持有者在存储操作完成时调用，独立于下一次采样。
 bool tracker_storage(Tracker *t, Stamp now, Storage state, Event *out)
 {
     t->storage = state;

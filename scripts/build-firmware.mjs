@@ -68,6 +68,7 @@ if (mode === 'probe') {
   run('docker', ...runtime, '--entrypoint', 'ws63flash', image, 'probe', '/dev/ttyUSB0')
   process.exit(0)
 }
+const boardLocal = resolve('firmware/config/board.local.h')
 const output = mkdtempSync(resolve(cache, 'output-'))
 try {
   run(
@@ -77,6 +78,7 @@ try {
     archive + ':/sdk.tar:ro',
     '-v',
     resolve('firmware/src') + ':/project/src:ro',
+    ...(existsSync(boardLocal) ? ['-v', boardLocal + ':/project/board.local.h:ro'] : []),
     '-v',
     resolve('firmware/CMakeLists.txt') + ':/project/CMakeLists.txt:ro',
     '-v',

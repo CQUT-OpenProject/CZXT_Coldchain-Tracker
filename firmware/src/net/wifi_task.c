@@ -6,7 +6,7 @@
 #include "lwip/netifapi.h"
 #include <string.h>
 
-// UART0 is shared with debug output. Replace the SDK's AT receiver only in Wi-Fi mode.
+// UART0 与调试输出共用；仅在 Wi-Fi 模式下接管 SDK 的 AT 接收回调。
 #if COLDCHAIN_MQTT
 #include "cloud.h"
 #include "nv.h"
@@ -112,7 +112,7 @@ static void provision(wifi_sta_config_stru *config)
             osal_msleep(20);
             continue;
         }
-        // A complete frame is immutable until the consumer releases it.
+        // 完整帧在消费方释放前保持不可变。
         bool ping = used == 5 && !memcmp(frame, "CCW1?", 5);
         bool accepted = !ping && wifi_decode(frame, used, &credentials);
 #if COLDCHAIN_MQTT
