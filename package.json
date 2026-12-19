@@ -8,14 +8,14 @@
     "dev": "vp dev web",
     "build": "vp build web && wrangler deploy -c web/dist/coldchain_tracker/wrangler.json --dry-run",
     "deploy": "vp build web && wrangler deploy -c web/dist/coldchain_tracker/wrangler.json",
-    "test:firmware": "cmake -S tests/firmware -B build/host && cmake --build build/host && ctest --test-dir build/host --output-on-failure && node tests/firmware/verify.mjs",
-    "build:firmware": "node scripts/build-firmware.mjs",
-    "plan:firmware": "node scripts/build-firmware.mjs plan",
-    "probe:firmware": "node scripts/build-firmware.mjs probe",
+    "test:firmware": "cmake -S tests/firmware -B build/host && cmake --build build/host && ctest --test-dir build/host --output-on-failure && node tests/firmware/verify.ts",
+    "build:firmware": "python3 scripts/build-firmware.py",
+    "plan:firmware": "python3 scripts/build-firmware.py plan",
+    "probe:firmware": "python3 scripts/build-firmware.py probe",
     "wifi:firmware": "python3 scripts/provision-wifi.py",
-    "flash:firmware": "node scripts/build-firmware.mjs flash",
+    "flash:firmware": "python3 scripts/build-firmware.py flash",
     "typecheck": "tsc -p worker && tsc -p web && tsc -p tsconfig.json",
-    "test:web": "node tests/web-smoke.mjs"
+    "test:web": "node tests/web-smoke.ts"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",
@@ -28,6 +28,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.72.3",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
