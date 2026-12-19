@@ -429,7 +429,7 @@ int volume_load(unsigned slot, Volume *out)
 
 // 只有本次挂载中由日志任务自己写下的快照才允许扩展。重启后一律视为已封卷。
 
-static int save(unsigned slot, Volume *data)
+static int save(unsigned slot, Volume *data, bool seal)
 {
     int rc = volume_load(slot, &check_volume);
     if (rc && rc != LFS_ERR_NOENT)
@@ -473,11 +473,12 @@ static int save(unsigned slot, Volume *data)
     if (!rc && lfs_crc(UINT32_MAX, wire, length - 4) != expected)
         return LFS_ERR_CORRUPT;
     if (!rc)
-        writing = (int)slot;
+        writing = seal ? -1 : (int)slot;
     return rc;
 }
 
-int volume_checkpoint(unsigned slot, Volume *v) { return save(slot, v); }
+int volume_checkpoint(unsigned slot, Volume *v) { return save(slot, v, false); }
+int volume_save(unsigned slot, Volume *v) { return save(slot, v, true); }
 
 int volume_finish_checkpoint(unsigned slot, Volume *data)
 {
