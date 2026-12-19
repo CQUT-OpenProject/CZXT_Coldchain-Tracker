@@ -1,0 +1,38 @@
+{
+  "name": "coldchain-tracker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "vp run types",
+    "types": "wrangler types worker/worker-configuration.d.ts",
+    "dev": "vp run build:web && wrangler dev --local",
+    "dev:web": "vp dev web --host 127.0.0.1",
+    "build:web": "vp build web",
+    "build": "vp run build:web && wrangler deploy --dry-run --outdir dist",
+    "deploy": "vp run build:web && wrangler deploy",
+    "test:firmware": "cmake -S tests/firmware -B build/host && cmake --build build/host && ctest --test-dir build/host --output-on-failure && node tests/firmware/verify.mjs",
+    "build:firmware": "node scripts/build-firmware.mjs",
+    "plan:firmware": "node scripts/build-firmware.mjs plan",
+    "probe:firmware": "node scripts/build-firmware.mjs probe",
+    "wifi:firmware": "python3 scripts/provision-wifi.py",
+    "flash:firmware": "node scripts/build-firmware.mjs flash"
+  },
+  "dependencies": {
+    "@ant-design/icons": "^6.3.4",
+    "antd": "^6.7.4",
+    "hono": "^5.0.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.3"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "ajv": "^8.20.0",
+    "typescript": "^7.0.2",
+    "vite-plus": "catalog:",
+    "wrangler": "^4.175.0"
+  },
+  "packageManager": "pnpm@12.29.0"
+}
