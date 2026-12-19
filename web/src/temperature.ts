@@ -1,7 +1,7 @@
 type Reading = {
   atMs: number | null
   bootId: string
-  temperature: { status: string; valueC: number | null }
+  temperature: { status: 'valid'; valueC: number } | { status: 'failed' | 'not_due'; valueC: null }
   lowC: number
   highC: number
 }
@@ -10,15 +10,15 @@ export type Point = { atMs: number; valueC: number | null }
 
 export function temperatureSeries(samples: Reading[]) {
   const points: Point[] = []
-  let previous: Reading | undefined
-  for (const sample of samples.toSorted((a, b) => (a.atMs ?? 0) - (b.atMs ?? 0))) {
+  let previous: (Reading & { atMs: number }) | undefined
+  const dated = samples
+    .filter((sample): sample is Reading & { atMs: number } => sample.atMs != null)
+    .toSorted((a, b) => a.atMs - b.atMs)
+  for (const sample of dated) {
     const { atMs, temperature } = sample
-    if (atMs == null || temperature.status !== 'valid' || temperature.valueC == null) continue
+    if (temperature.status !== 'valid') continue
     // 标称测温间隔为 3 秒；缺失读数或重启断点之间不连线。
-    if (
-      previous?.atMs != null &&
-      (atMs - previous.atMs > 4500 || previous.bootId !== sample.bootId)
-    ) {
+    if (previous && (atMs - previous.atMs > 4500 || previous.bootId !== sample.bootId)) {
       points.push({ atMs: (previous.atMs + atMs) / 2, valueC: null })
     }
     points.push({ atMs, valueC: temperature.valueC })
@@ -35,8 +35,8 @@ export function temperatureStats(rows: Reading[]) {
   for (const { temperature, atMs, lowC, highC } of rows) {
     if (atMs == null) continue
     if (temperature.status === 'failed') failed++
+    if (temperature.status !== 'valid') continue
     const v = temperature.valueC
-    if (temperature.status !== 'valid' || v == null) continue
     values.push(v)
     if (v < lowC) low++
     if (v > highC) high++

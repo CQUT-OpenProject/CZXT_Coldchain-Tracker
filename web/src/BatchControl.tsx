@@ -1,6 +1,6 @@
 import { Button, Input, Modal, Space, Tag } from 'antd'
 import { useState, useEffect } from 'react'
-import { submit, readState, type DeviceState } from './api'
+import { ApiError, submit, readState, type DeviceState } from './api'
 
 export function BatchControl({ refresh }: { refresh: () => void }) {
   const [device, setDevice] = useState<DeviceState>()
@@ -65,9 +65,7 @@ export function BatchControl({ refresh }: { refresh: () => void }) {
       setNotice(response.sent === false ? '下发结果未知，请等待设备回报' : '')
       refresh()
     } catch (e) {
-      setNotice(
-        e instanceof Error && e.name === 'Error' ? e.message : '操作结果未知，请先核实设备状态'
-      )
+      setNotice(e instanceof ApiError ? e.message : '操作结果未知，请先核实设备状态')
     } finally {
       setBusy(false)
       setConfirm(undefined)

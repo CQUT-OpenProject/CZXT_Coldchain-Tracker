@@ -59,9 +59,7 @@ const fontFamily =
   '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif'
 
 function usePrefersDark() {
-  const [dark, setDark] = useState(
-    () => typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
-  )
+  const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
   useEffect(() => {
     const query = window.matchMedia('(prefers-color-scheme: dark)')
     const onChange = (event: MediaQueryListEvent) => setDark(event.matches)
@@ -71,7 +69,7 @@ function usePrefersDark() {
   return dark
 }
 
-function formatTime(ms: number | null | undefined, seconds = true) {
+function formatTime(ms: number | null, seconds = true) {
   if (ms == null) return '时间未校准'
   return new Intl.DateTimeFormat('zh-CN', {
     month: '2-digit',
@@ -82,7 +80,7 @@ function formatTime(ms: number | null | undefined, seconds = true) {
   }).format(ms)
 }
 
-function formatClock(ms: number | null | undefined) {
+function formatClock(ms: number | null) {
   if (ms == null) return '时间未校准'
   const date = new Date(ms)
   const today = new Date()
@@ -101,8 +99,7 @@ function formatClock(ms: number | null | undefined) {
 }
 
 function tempLabel(temperature: Temperature) {
-  if (temperature.status === 'valid' && temperature.valueC != null)
-    return `${temperature.valueC.toFixed(1)} °C`
+  if (temperature.status === 'valid') return `${temperature.valueC.toFixed(1)} °C`
   return temperature.status === 'failed' ? '读取失败' : '—'
 }
 
@@ -222,15 +219,13 @@ function App() {
         : temperatureEvent === 'temperature_recovered'
           ? 'normal'
           : record?.alarm
-  const currentTemperature = record?.temperature
-  const latestValid = currentTemperature?.status === 'valid'
-  const displayedTemperature = latestValid
-    ? (currentTemperature?.valueC ?? undefined)
-    : latest?.lastValid?.valueC
+  const latestValid = record?.temperature.status === 'valid'
+  const displayedTemperature =
+    record?.temperature.status === 'valid' ? record.temperature.valueC : latest?.lastValid?.valueC
   const chartData = useMemo(() => temperatureSeries(samples.map((item) => item.record)), [samples])
   const stats = useMemo(() => temperatureStats(samples.map((item) => item.record)), [samples])
 
-  const eventNames: Record<string, string> = {
+  const eventNames: Record<EventRecord['detail']['kind'], string> = {
     temperature_low: '低温告警',
     temperature_high: '高温告警',
     temperature_recovered: '温度恢复正常',
@@ -276,10 +271,6 @@ function App() {
           : { label: '—', foot: '暂无记录', tone: 'neutral', icon: <DatabaseOutlined /> }
 
   const visibleAlerts = showAllAlerts ? alerts : alerts.slice(0, 6)
-
-  const handleManualRefresh = () => {
-    void refresh()
-  }
 
   return (
     <ConfigProvider
@@ -346,14 +337,14 @@ function App() {
                   type="primary"
                   icon={<ReloadOutlined />}
                   loading={refreshing}
-                  onClick={handleManualRefresh}
+                  onClick={() => void refresh()}
                 >
                   刷新
                 </Button>
               </Space>
             </div>
 
-            {api && <BatchControl refresh={handleManualRefresh} />}
+            {api && <BatchControl refresh={() => void refresh()} />}
             {error && (
               <Alert
                 className="notice"
@@ -363,7 +354,7 @@ function App() {
                 title="无法更新数据"
                 description={`${error}，当前显示上次读取的记录`}
                 action={
-                  <Button size="small" onClick={handleManualRefresh} loading={refreshing}>
+                  <Button size="small" onClick={() => void refresh()} loading={refreshing}>
                     重试
                   </Button>
                 }
@@ -415,8 +406,8 @@ function App() {
                     }
                   />
                   <div className="metric-foot">
-                    {latestValid
-                      ? `${formatClock(record?.atMs)} 读数`
+                    {record?.temperature.status === 'valid'
+                      ? `${formatClock(record.atMs)} 读数`
                       : latest?.lastValid
                         ? `上次有效 ${formatClock(latest.lastValid.atMs)}`
                         : '暂无有效读数'}
@@ -549,7 +540,7 @@ function App() {
                             <strong>
                               {i === 3
                                 ? `${((100 * stats.normal) / stats.count).toFixed(1)}%`
-                                : `${[stats.min, stats.mean, stats.max][i]?.toFixed(1)}°C`}
+                                : `${[stats.min, stats.mean, stats.max][i]!.toFixed(1)}°C`}
                             </strong>
                           </div>
                         ))}
@@ -645,7 +636,7 @@ function App() {
                           color,
                           content: (
                             <div className="event-entry">
-                              <strong>{eventNames[kind] ?? kind}</strong>
+                              <strong>{eventNames[kind]}</strong>
                               <Text type="secondary" className="tabular-nums">
                                 {formatTime(event.atMs)}
                               </Text>
