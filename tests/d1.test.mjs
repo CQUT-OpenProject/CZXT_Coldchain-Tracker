@@ -143,7 +143,6 @@ test('投递前校验所有记录，拒绝错误温度、阈值、额外字段�
     { ...sample, temperature: { status: 'failed', valueC: 1 } },
     { ...sample, highC: sample.lowC },
     { ...sample, extra: 1 },
-    { ...sample, position: { ...sample.position, lat: 91 } },
     { ...event, detail: { ...event.detail, kind: 'temperature_low' } }
   ])
     await expect(write([sample, invalid])).rejects.toThrow()

@@ -3,7 +3,6 @@ import {
   ClockCircleOutlined,
   DashboardOutlined,
   DatabaseOutlined,
-  EnvironmentOutlined,
   ExclamationCircleOutlined,
   InfoCircleOutlined,
   LockOutlined,
@@ -59,7 +58,6 @@ type SampleRecord = {
   atMs: number | null
   temperature: Temperature
   door: 'open' | 'closed' | 'error'
-  position: { source: 'simulated' | 'gps'; lat: number; lon: number } | null
   lowC: number
   highC: number
   alarm: 'unknown' | 'normal' | 'low' | 'high'
@@ -134,12 +132,6 @@ function formatClock(ms: number | null | undefined) {
         hourCycle: 'h23'
       }).format(date)
     : formatTime(ms)
-}
-
-function formatCoordinate(lat: number, lon: number) {
-  const ns = lat >= 0 ? 'N' : 'S'
-  const ew = lon >= 0 ? 'E' : 'W'
-  return `${Math.abs(lat).toFixed(3)}°${ns}, ${Math.abs(lon).toFixed(3)}°${ew}`
 }
 
 function tempLabel(temperature: Temperature) {
@@ -381,9 +373,6 @@ function App() {
             }
           : { label: '—', foot: '暂无记录', tone: 'neutral', icon: <DatabaseOutlined /> }
 
-  const position = record?.position
-  const positionText = position ? formatCoordinate(position.lat, position.lon) : null
-
   const visibleAlerts = showAllAlerts ? alerts : alerts.slice(0, 6)
 
   const handleManualRefresh = () => {
@@ -423,22 +412,9 @@ function App() {
         <Content className="page-content">
           <div className="content-wrap" id="overview">
             <div className="page-heading">
-              <div className="heading-main">
-                <Title level={1} className="page-title">
-                  设备监控
-                </Title>
-                {positionText && (
-                  <div className="location-meta tabular-nums">
-                    <EnvironmentOutlined aria-hidden="true" />
-                    <span>{positionText}</span>
-                    {position?.source === 'simulated' && (
-                      <Tag className="location-tag" variant="filled">
-                        模拟位置
-                      </Tag>
-                    )}
-                  </div>
-                )}
-              </div>
+              <Title level={1} className="page-title">
+                设备监控
+              </Title>
               <Space className="heading-controls" wrap>
                 <Select
                   aria-label="运输批次"

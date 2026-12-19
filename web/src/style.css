@@ -152,27 +152,6 @@ button {
   line-height: 1.2;
 }
 
-.heading-main {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.location-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.location-meta .location-tag {
-  margin-inline-end: 0;
-  font-size: 11px;
-  line-height: 18px;
-  color: var(--text-secondary);
-}
-
 .heading-controls {
   align-items: center;
 }
