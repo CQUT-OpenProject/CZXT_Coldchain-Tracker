@@ -81,7 +81,7 @@ vp run probe:firmware
 - `seq` 从 0 按 9 递增，`elapsed_ms` 是从任务初始化起算的毫秒数（串口仅展示低 32 位）。每条样本都尝试测温，正常显示 `temp=valid value10=...`，失败时显示 `temp=failed`。`value10` 的单位是 0.1 ℃。核对 `opto` 原始电平与去抖后的 `door` 状态。
 - 每跨入下一个 30 秒窗口时出现上一窗口的 `period`、`slots` 和 `attempts` 统计。正常每个窗口包含 3 或 4 条 9 秒周期样本，三个窗口共 10 条；统计值只代表实际生成的样本和读取回调次数。缺失时隙不补造，任何缺测都不触发温度告警。
 
-保存至少 90 秒、从 90 秒整数倍序号开始的串口文本后，可运行 `vp exec node tests/firmware/bench.mjs build/bench.log`（按实际路径替换文件名）。脚本检查 10 条样本的 9 秒序号、时序和测温状态，并报告相对计划起点的最大延迟。
+保存至少 90 秒、从 90 秒整数倍序号开始的串口文本后，可运行 `python3 tests/firmware/bench.py build/bench.log`（按实际路径替换文件名）。脚本检查 10 条样本的 9 秒序号、时序和测温状态，并报告相对计划起点的最大延迟。
 
 主机单元测试使用合成传感器帧；真机固件使用 GPIO12 和 GPIO11。读取任务在 DHT11 测温时同步执行约 18 ms 启动信号与单总线读取，温度解码失败会保留为无效读数。光耦 `open_level` 极性需按实际模块接线与现场观测确认。
 
@@ -109,7 +109,7 @@ vp run probe:firmware
 2. 将预期校验值作为 LittleFS 文件属性随 10 行记录一起同步。关闭文件并卸载后，以只读方式重挂，检查行数和校验值。等待 `storage=init rc=0` 并记录 bytes 和 crc。crc 是初值 0xFFFFFFFF 的 LittleFS CRC 累积值，未做最终异或。
 3. 短按 RST。检查 `flash_probe=nonblank` 和 `storage=read rc=0`，两次的 bytes 和 crc 应相同。每 30 秒复述本次启动的检查结果。返回码非零时保留现场，排查分区、SFC 和 LittleFS 错误。
 
-保存首次写入成功、复位启动及后续至少 90 秒的连续串口日志，运行 `vp exec node tests/firmware/bench.mjs build/bench.log --storage` 同时核对两次读回和重启后的采样时序。
+保存首次写入成功、复位启动及后续至少 90 秒的连续串口日志，运行 `python3 tests/firmware/bench.py build/bench.log --storage` 同时核对两次读回和重启后的采样时序。
 
 这项诊断只写一批，后续时隙只在串口输出。
 
@@ -120,7 +120,7 @@ vp run probe:firmware
 - 独立任务每收集 10 条采样保存一个批次，即约 90 秒，最多保留最近 4 个完整批次。事件单独进入联网队列。原始 `bench.ndjson`、正式追溯卷和其他分区不参与轮转。
 - 8 个块中 2 个用于元数据，1 个保存原始文件，4 个保存批次，1 个暂存下一批。先写入并同步 `bench-next.tmp`，核对 CRC 后以 LittleFS 重命名替换最旧批次。复位后重新扫描批次代号。未完成的临时文件在下一次写入前清理。
 - 挂载、批次顺序或校验异常时停止写入，保留现场，不自动格式化。真正的空间不足仍会报告错误。正式追溯卷继续执行整卷入库确认规则。
-- 采集至少 380 秒串口日志，用 `vp exec node tests/firmware/bench.mjs build/bench.log --rotate` 检查满四批后连续轮转。
+- 采集至少 380 秒串口日志，用 `python3 tests/firmware/bench.py build/bench.log --rotate` 检查满四批后连续轮转。
 
 ## 串口配网
 
@@ -162,7 +162,7 @@ COLDCHAIN_MQTT=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 - 配网前核实主机 UTC。脚本生成随机启动标识并按 UTC 小时派生 MQTT 密码，通过串口先发送 CCI1 配置，再进行 CCW1 配网。串口未加密，需要可信物理连接。设备长期密钥不下发，派生密码也不能公开。设备只在 RAM 保存本次配置。重启或跨小时重连被拒时，复位并重新配网。
 - 板端以串口接收时间锚定单调时钟，使用系统时间校验证书有效期。TLS 连接校验主机名和 GlobalSign Root R3 信任链。固定 SDK 的 WS63 硬件适配层默认取消 ECDHE-RSA，MQTT 构建只在容器内移除这条禁用指令并开启证书时间检查，限定 P-256 与 AES-GCM，检查最终 ELF 中包含目标套件。根证书来自系统信任库，更新前核对[签发方证书](https://support.globalsign.com/ca-certificates/root-certificates/globalsign-root-certificates)及实际接入域名的证书链。
 - MQTT 独立任务按 QoS 1 发布采样，每 30 秒或满 30 条一组。即时事件单独发送。校时前的存储事件保留空时间，可按启动标识在 D1 核对。未启用 `COLDCHAIN_DURABLE=1` 的诊断配置将本次启动标识同时用作临时卷标识，不对应 Flash 中的历史批次；60 条采样和 8 条事件的 RAM 队列满时报告丢弃，无持久化补传或整卷确认。
-- 将配网完成后以 `Coldchain` 开头的串口状态行保存为 `mqtt.log`（至少连续 90 秒），使用 `vp exec node tests/firmware/bench.mjs 路径/mqtt.log` 核对时隙；云端入库情况通过 HTTPS 查询接口核对，PUBACK 不代表入库成功。
+- 将配网完成后以 `Coldchain` 开头的串口状态行保存为 `mqtt.log`（至少连续 90 秒），使用 `python3 tests/firmware/bench.py 路径/mqtt.log` 核对时隙；云端入库情况通过 HTTPS 查询接口核对，PUBACK 不代表入库成功。
 
 ## 真实传感器 GPIO 接线与检查
 

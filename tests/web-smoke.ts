@@ -3,24 +3,25 @@ import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import examples from '../docs/api/examples.json' with { type: 'json' }
 
+const routes: Record<string, unknown> = examples
 const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome' })
 try {
   for (const [width, colorScheme] of [
     [1280, 'light'],
     [360, 'dark']
-  ]) {
+  ] as const) {
     const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme })
-    const errors = []
+    const errors: string[] = []
     page.on('pageerror', (e) => errors.push(e.message))
     let online = false
     let sent = 0
     await page.route('**/api/**', (route) => {
       const req = route.request()
-      const path = new URL(req.url()).pathname.split('/').pop()
+      const path = new URL(req.url()).pathname.split('/').pop() ?? ''
       assert(req.url().includes('/devices/demo-01/'))
       if (path === 'operations') {
         sent++
-        const body = req.postDataJSON()
+        const body = req.postDataJSON() as { batchId: string; expectedVersion: number }
         assert.equal(body.batchId, 'trip-02')
         assert.equal(body.expectedVersion, 1)
         return route.fulfill({
@@ -58,7 +59,7 @@ try {
                 ],
                 nextCursor: null
               }
-            : examples[path]
+            : routes[path]
       return route.fulfill({ json })
     })
     await page.goto('http://127.0.0.1:' + (process.env.WEB_TEST_PORT ?? '5173') + '/')

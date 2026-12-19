@@ -4,20 +4,21 @@ import app from '../worker/src/index'
 import { storeRecords } from '../worker/src/records'
 import examples from '../docs/api/examples.json'
 
-let platform, db
+let platform: ReturnType<typeof createTestHarness>
+let db: D1Database
 const device = 'demo-01'
 const base = '/api/v1/devices/demo-01/'
 const range = '?batchId=trip-01&fromMs=1797465600000&toMs=1797465610000'
 const sample = examples.samples.items[0].record
 const event = examples.alerts.items[0].record
-const write = (records, time = 100) => storeRecords(db, device, records, time)
+const write = (records: unknown[], time = 100) => storeRecords(db, device, records, time)
 
 beforeAll(async () => {
   platform = createTestHarness({ workers: [{ configPath: './wrangler.jsonc' }] })
   await platform.listen()
   const worker = platform.getWorker()
   await worker.applyD1Migrations('DB')
-  db = (await worker.getEnv()).DB
+  db = (await worker.getEnv()).DB as D1Database
 })
 beforeEach(async () => {
   await db.exec(
@@ -32,7 +33,7 @@ beforeEach(async () => {
 afterAll(async () => {
   await platform?.close()
 })
-async function get(path, status = 200) {
+async function get(path: string, status = 200): Promise<any> {
   if (path === 'latest') path += '?batchId=trip-01'
   const response = await app.request(base + path, {}, { DB: db })
   const body = await response.json()
@@ -64,7 +65,7 @@ test('空设备、未知批次和非法条件分开处理', async () => {
 test('样例逆序补传后按时间查询，首次接收时间不变', async () => {
   for (const item of [...examples.samples.items, ...examples.alerts.items].reverse())
     await write([item.record], item.receivedAtMs)
-  await write([{ seq: sample.seq, ...sample }, event], 999)
+  await write([{ ...sample, seq: sample.seq }, event], 999)
   expect(await get('samples' + range)).toEqual(examples.samples)
   expect(await get('alerts' + range)).toEqual(examples.alerts)
   expect(await get('latest')).toEqual(examples.latest)
@@ -103,7 +104,7 @@ test('同一毫秒按完整键翻页，游标绑定路径与时间范围', async
   const first = await get(path + '&limit=1')
   const suffix = '&cursor=' + first.nextCursor
   const rest = await get(path + suffix)
-  expect(rest.items.map((i) => i.record.seq)).toEqual([2, 0])
+  expect(rest.items.map((i: { record: { seq: number } }) => i.record.seq)).toEqual([2, 0])
   expect(rest.nextCursor).toBeNull()
   for (const bad of [
     'alerts' + range + suffix,
@@ -120,7 +121,7 @@ test('批次按时间降序，同一开始时间按标识排序，未知时间�
       "INSERT INTO batches(device_id,batch_id,started_at,status) VALUES ('demo-01','z',NULL,'closed'),('demo-01','b',NULL,'closed'),('demo-01','a',1797465600000,'closed')"
     )
     .run()
-  const ids = []
+  const ids: string[] = []
   let cursor = ''
   do {
     const res = await get('batches?limit=1' + cursor)
@@ -188,10 +189,10 @@ test('仅允许已签名且与设备和主题匹配的上报，重复消息幂�
     .update([token, timestamp, nonce].sort().join(''))
     .digest('hex')
   const send = (
-    records,
+    records: unknown,
     sig = signature,
     topic = '$oc/devices/demo-01/sys/messages/up',
-    config = {}
+    config: Record<string, string> = {}
   ) =>
     app.request(
       '/iotda/messages',
@@ -246,9 +247,11 @@ test('仅允许已签名且与设备和主题匹配的上报，重复消息幂�
     ...config,
     IOTDA_API_ENDPOINT: 'https://example.st1.iotda-app.cn-north-4.myhuaweicloud.com'
   }
-  const down = vi.fn(async (_url, options) => {
-    expect(options.headers.Authorization).toMatch(/^SDK-HMAC-SHA256 .*Signature=[a-f0-9]{64}$/)
-    expect(JSON.parse(options.body).message).toEqual(
+  const down = vi.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+    const auth = new Headers(options?.headers).get('Authorization') ?? ''
+    expect(auth).toMatch(/^SDK-HMAC-SHA256 .*Signature=[a-f0-9]{64}$/)
+    expect(typeof options?.body).toBe('string')
+    expect(JSON.parse(options?.body as string).message).toEqual(
       'CC1-' + createHash('sha256').update(payload.sealed[0]).digest('hex')
     )
     return new Response(null, { status: 201 })
@@ -257,8 +260,9 @@ test('仅允许已签名且与设备和主题匹配的上报，重复消息幂�
   try {
     for (let i = 0; i < 2; i++)
       expect((await send(payload, undefined, undefined, config)).status).toBe(200)
-    down.mockImplementationOnce(async (_url, options) => {
-      expect(options.headers.Authorization).toMatch(
+    down.mockImplementationOnce(async (_url: RequestInfo | URL, options?: RequestInit) => {
+      const auth = new Headers(options?.headers).get('Authorization') ?? ''
+      expect(auth).toMatch(
         /^V11-HMAC-SHA256 Credential=test\/\d{8}\/cn-north-4\/iotda, SignedHeaders=content-type;host;x-sdk-date, Signature=[a-f0-9]{64}$/
       )
       return new Response(null, { status: 201 })
@@ -301,7 +305,7 @@ test('封卷按原文确认，重复、混卷和异文不能误确认', async ()
   expect((await get('samples' + range)).items).toHaveLength(2)
 })
 
-const command = (id, batchId, expectedVersion = 0) =>
+const command = (id: string, batchId: string | null, expectedVersion = 0) =>
   app.request(
     base + 'operations',
     {
@@ -323,10 +327,20 @@ test('仅在线执行，竞争操作只下发一次，重连对账后允许结�
   await db.exec("DELETE FROM batches WHERE status='active'")
   expect((await command('a', 'A')).status).toBe(409)
   const now = Date.now()
-  vi.spyOn(Date, 'now').mockReturnValue(now)
-  const down = vi.fn(async () => new Response(null, { status: 201 }))
+  const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now)
+  const down = vi.fn(
+    async (_url: RequestInfo | URL, _options?: RequestInit) => new Response(null, { status: 201 })
+  )
   vi.stubGlobal('fetch', down)
-  const state = {
+  const state: {
+    session: string
+    batchId: string | null
+    version: number
+    operationId: string | null
+    effectiveAtMs: number
+    atMs: number
+    writable: boolean
+  } = {
     session: '0'.repeat(16),
     batchId: null,
     version: 0,
@@ -342,13 +356,15 @@ test('仅在线执行，竞争操作只下发一次，重连对账后允许结�
     expect(posts.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 202])
     expect((await command('b', 'B')).status).toBe(409)
     expect(down).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(down.mock.calls[0][1].body)).toEqual({
+    const body = down.mock.calls[0][1]?.body
+    expect(typeof body).toBe('string')
+    expect(JSON.parse(body as string)).toEqual({
       message: 'B1:' + state.session + ':0:' + 'a'.repeat(32) + ':' + (now + 40000) + ':A:',
       ttl: 0
     })
     expect((await get('state')).batchId).toBeNull()
-    const update = async (version, batchId, id, offset) => {
-      Date.now.mockReturnValue(now + offset)
+    const update = async (version: number, batchId: string | null, id: string, offset: number) => {
+      nowSpy.mockReturnValue(now + offset)
       Object.assign(state, {
         version,
         batchId,
@@ -360,9 +376,9 @@ test('仅在线执行，竞争操作只下发一次，重连对账后允许结�
     }
     await update(1, 'A', 'a', 1000)
     expect((await command('b', 'B', 1)).status).toBe(429)
-    Date.now.mockReturnValue(now + 10000)
+    nowSpy.mockReturnValue(now + 10000)
     expect((await command('b', 'B', 1)).status).toBe(202)
-    Date.now.mockReturnValue(now + 51000)
+    nowSpy.mockReturnValue(now + 51000)
     expect((await get('operations/' + 'b'.repeat(32))).status).toBe('uncertain')
     await reconcile(
       db,
@@ -386,12 +402,17 @@ test('仅在线执行，竞争操作只下发一次，重连对账后允许结�
     expect(await get('latest?batchId=B')).toBeNull()
     expect((await command('c', null, 2)).status).toBe(202)
     await update(3, null, 'c', 60000)
-    expect((await get('batches')).items.map((b) => [b.batchId, b.status])).toEqual([
+    expect(
+      (await get('batches')).items.map((b: { batchId: string; status: string }) => [
+        b.batchId,
+        b.status
+      ])
+    ).toEqual([
       ['B', 'closed'],
       ['A', 'closed']
     ])
     expect((await command('d', 'C', 3)).status).toBe(202)
-    Date.now.mockReturnValue(now + 101000)
+    nowSpy.mockReturnValue(now + 101000)
     await reconcile(db, device, { ...state, atMs: Date.now() }, Date.now())
     expect((await get('state')).last.status).toBe('expired')
   } finally {
