@@ -19,7 +19,7 @@ set(src ../../firmware/src)
 set(inc ${src}/core ${src}/board ${src}/storage ${src}/net)
 
 add_executable(tracker_test main.c
-    ${src}/core/tracker.c ${src}/core/inputs.c ${src}/core/records.c
+    ${src}/core/tracker.c ${src}/core/inputs.c ${src}/core/records.c ${src}/core/windows.c
     ${src}/storage/log.c)
 target_include_directories(tracker_test PRIVATE ${inc})
 target_link_libraries(tracker_test PRIVATE ramfs)

@@ -39,7 +39,7 @@ assert.deepEqual(
 const samples = persisted.filter((r): r is SampleLike => 'seq' in r)
 assert.deepEqual(
   samples.map((r) => r.seq),
-  Array.from({ length: 30 }, (_, i) => i * 9)
+  Array.from({ length: 30 }, (_, i) => i)
 )
 assert.equal(samples[0].atMs, null)
 assert.equal(samples[6].temperature.status, 'failed')

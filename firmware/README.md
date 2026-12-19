@@ -13,7 +13,7 @@ vp test
 
 首次配置从 GitHub 下载 LittleFS v2.11.3 并校验 SHA-256。离线使用本地同版本源码时，先运行 `cmake -S tests/firmware -B build/host -DFETCHCONTENT_SOURCE_DIR_LITTLEFS=/absolute/path/to/littlefs`。测试只访问 RAM 块设备和本地文件，无需 SDK、串口或云凭据。
 
-测试使用合成的 DHT11 帧和光耦电平，输入仅存在于 `tests/firmware/`。30 个样本按模拟单调时间推进，覆盖 270 秒，包含 30 次测温尝试、一次读取失败和 4 次温度状态变化。非空时间窗口向 RAM 上的 LittleFS 写入并同步。另写临时文件直至空间耗尽，验证写满通知、恢复通知以及原日志重新挂载后的内容。该过程不模拟物理掉电。
+测试使用合成的 DHT11 帧和光耦电平，输入仅存在于 `tests/firmware/`。30 个逐秒样本按模拟单调时间推进，覆盖 30 秒，包含 10 次测温尝试、一次读取失败和 4 次温度状态变化。非空时间窗口向 RAM 上的 LittleFS 写入并同步。另写临时文件直至空间耗尽，验证写满通知、恢复通知以及原日志重新挂载后的内容。该过程不模拟物理掉电。
 
 - `build/host/records.ndjson` 前 6 条是即时事件，后 34 条为读回的采样和温度事件。即时与周期上报中的同一事件应完全一致。
 - `build/host/fragments.ndjson` 每行是一个 JSON 数组。测试使用 1024 字节缓冲区，含字符串结尾。按行展开后必须与读回的 34 条记录一致。缓冲区大小是测试参数，接入 IoTDA 后还需扣除协议封装长度。
@@ -22,7 +22,7 @@ vp test
 ## 固件调用约定
 
 1. 在传感器就绪后调用 `tracker_init`。温度配置单位为 0.1 ℃，单调时钟和 UTC 单位为毫秒，未校时传入 -1。每次重启换 bootId，分卷时换 volumeId。旧窗口编码完成前保留对应的配置和标识字符串。
-2. 同一任务管理 Tracker。以短于去抖时间的间隔调用 `tracker_opto`，读失败传 -1。持续调用 `tracker_tick`，每个 9 秒时隙生成一条样本并调用 ReadFrame 读取 5 字节，超时返回 false。`seq` 仍表示启动后的秒数，因此正常相邻序号相差 9；跳过的时隙保留缺口，延迟时不背靠背补采。
+2. 同一任务管理 Tracker。以短于去抖时间的间隔调用 `tracker_opto`，读失败传 -1。持续调用 `tracker_tick`，每个 1 秒时隙生成一条样本；仅到 3 秒测温网格时调用 ReadFrame 读取 5 字节，超时返回 false。`seq` 表示启动后的秒数，正常相邻序号相差 1；未到测温时间标为 `TEMP_NOT_DUE`，跳过的时隙保留缺口，延迟时不背靠背补采。
 3. 每条样本返回时向状态任务传递快照。仅当 latest.reading 或 last_valid.reading 为 TEMP_VALID 时使用相应温度。首次采样之前无快照。事件由 has_event 指示，立即交给发送队列，不等待批量写入。
 4. 日志与发送任务各持有一个清零的 Window，周期分别固定为 10 和 30 秒。按时隙所属窗口追加。边界先处理旧窗口，再放入新时隙。即便缺样，定时检查 window_due 也能结算非空窗口。参数 elapsed_ms 从 tracker_init 的 origin_ms 算起。确认下游接管后才清零 count，不能覆盖积压数据。
 5. `log_window` 仅写入已经打开的文件。写入或同步失败保留现场，暂停追加，检查尾部后再决定恢复方式。存储任务把结果送回采集任务，空间耗尽传 STORE_FULL，其他错误传 STORE_ERROR，确认恢复后传 STORE_OK。tracker_storage 返回的事件直接交给发送队列。
@@ -75,13 +75,13 @@ vp run probe:firmware
 
 ## 固件时序与串口检查
 
-容器内编译命令为 `python3 build.py ws63-liteos-app -j6`。当前固件启动一个 LiteOS 采集任务，每 20 ms 检查单调时钟，每 9 秒生成一条样本并测温。使用串口 115200 8N1 观察启动和至少 70 秒的输出。正常情况下应看到以下内容。
+容器内编译命令为 `python3 build.py ws63-liteos-app -j6`。当前固件启动一个 LiteOS 采集任务，每 20 ms 检查单调时钟，每秒生成一条样本，按 3 秒网格尝试 DHT11 测温。使用串口 115200 8N1 观察启动和至少 35 秒的输出。正常情况下应看到以下内容。
 
 - 启动后应看到 `sensor_gpio=ready dht11=12 opto=11`。如果出现 `task creation failed` 或 `sensor_gpio=init_error`，检查任务创建、引脚模式及板级连接。
-- `seq` 从 0 按 9 递增，`elapsed_ms` 是从任务初始化起算的毫秒数（串口仅展示低 32 位）。每条样本都尝试测温，正常显示 `temp=valid value10=...`，失败时显示 `temp=failed`。`value10` 的单位是 0.1 ℃。核对 `opto` 原始电平与去抖后的 `door` 状态。
-- 每跨入下一个 30 秒窗口时出现上一窗口的 `period`、`slots` 和 `attempts` 统计。正常每个窗口包含 3 或 4 条 9 秒周期样本，三个窗口共 10 条；统计值只代表实际生成的样本和读取回调次数。缺失时隙不补造，任何缺测都不触发温度告警。
+- `seq` 从 0 按 1 递增，`elapsed_ms` 是从任务初始化起算的毫秒数（串口仅展示低 32 位）。到测温网格时正常显示 `temp=valid value10=...`，读取失败显示 `temp=failed`，其余时隙显示 `temp=not_due`。`value10` 的单位是 0.1 ℃。核对 `opto` 原始电平与去抖后的 `door` 状态。
+- 每跨入下一个 30 秒窗口时出现上一窗口的 `period`、`slots` 和 `attempts` 统计。正常每个窗口包含 30 条逐秒样本和 10 次测温尝试；统计值只代表实际生成的样本和读取回调次数。缺失时隙与 `not_due` 不补造，任何无效温度都不触发温度告警。
 
-保存至少 90 秒、从 90 秒整数倍序号开始的串口文本后，可运行 `python3 tests/firmware/bench.py build/bench.log`（按实际路径替换文件名）。脚本检查 10 条样本的 9 秒序号、时序和测温状态，并报告相对计划起点的最大延迟。
+保存至少 30 秒、从 30 秒整数倍序号开始的串口文本后，可运行 `python3 tests/firmware/bench.py build/bench.log`（按实际路径替换文件名）。脚本检查 30 条样本的逐秒序号、时序和测温状态，并报告相对计划起点的最大延迟。
 
 主机单元测试使用合成传感器帧；真机固件使用 GPIO12 和 GPIO11。读取任务在 DHT11 测温时同步执行约 18 ms 启动信号与单总线读取，温度解码失败会保留为无效读数。光耦 `open_level` 极性需按实际模块接线与现场观测确认。
 
@@ -105,11 +105,11 @@ vp run probe:firmware
 
 仅在确认允许初始化空白用户区后，为单次命令设置 `COLDCHAIN_INIT_BLANK=1`。例如 `COLDCHAIN_INIT_BLANK=1 vp run build:firmware` 生成初始化镜像。使用容器烧录时需在 `vp run flash:firmware` 前设置相同变量，因为该任务会重新编译。初始化开关随镜像保留，勿将该镜像当作普通版本分发。
 
-1. 开机检查五个分区和整个用户区。只有初始化镜像且首次结果为 `blank` 时才收集前 10 条样本，即序号 0 到 81。第 90 秒再次核验布局、空白状态和样本连续性，全部满足才格式化 0x30 并独占创建文件。不会在挂载失败后格式化。
+1. 开机检查五个分区和整个用户区。只有初始化镜像且首次结果为 `blank` 时才收集前 10 条样本，即序号 0 到 9。第 10 秒再次核验布局、空白状态和样本连续性，全部满足才格式化 0x30 并独占创建文件。不会在挂载失败后格式化。
 2. 将预期校验值作为 LittleFS 文件属性随 10 行记录一起同步。关闭文件并卸载后，以只读方式重挂，检查行数和校验值。等待 `storage=init rc=0` 并记录 bytes 和 crc。crc 是初值 0xFFFFFFFF 的 LittleFS CRC 累积值，未做最终异或。
 3. 短按 RST。检查 `flash_probe=nonblank` 和 `storage=read rc=0`，两次的 bytes 和 crc 应相同。每 30 秒复述本次启动的检查结果。返回码非零时保留现场，排查分区、SFC 和 LittleFS 错误。
 
-保存首次写入成功、复位启动及后续至少 90 秒的连续串口日志，运行 `python3 tests/firmware/bench.py build/bench.log --storage` 同时核对两次读回和重启后的采样时序。
+保存首次写入成功、复位启动及后续至少 30 秒的连续串口日志，运行 `python3 tests/firmware/bench.py build/bench.log --storage` 同时核对两次读回和重启后的采样时序。
 
 这项诊断只写一批，后续时隙只在串口输出。
 
@@ -117,10 +117,10 @@ vp run probe:firmware
 
 在已初始化的板上用 `COLDCHAIN_LOG_BATCHES=1` 启用，联网构建同时设置 `COLDCHAIN_MQTT=1`。默认构建仍只读。此模式会替换旧的诊断批次，包含未上传的诊断样本。需要长期留存的现场记录不能使用该模式。
 
-- 独立任务每收集 10 条采样保存一个批次，即约 90 秒，最多保留最近 4 个完整批次。事件单独进入联网队列。原始 `bench.ndjson`、正式追溯卷和其他分区不参与轮转。
+- 独立任务每收集 10 条采样保存一个批次，即约 10 秒，最多保留最近 4 个完整批次。事件单独进入联网队列。原始 `bench.ndjson`、正式追溯卷和其他分区不参与轮转。
 - 8 个块中 2 个用于元数据，1 个保存原始文件，4 个保存批次，1 个暂存下一批。先写入并同步 `bench-next.tmp`，核对 CRC 后以 LittleFS 重命名替换最旧批次。复位后重新扫描批次代号。未完成的临时文件在下一次写入前清理。
 - 挂载、批次顺序或校验异常时停止写入，保留现场，不自动格式化。真正的空间不足仍会报告错误。正式追溯卷继续执行整卷入库确认规则。
-- 采集至少 380 秒串口日志，用 `python3 tests/firmware/bench.py build/bench.log --rotate` 检查满四批后连续轮转。
+- 采集至少 60 秒串口日志，用 `python3 tests/firmware/bench.py build/bench.log --rotate` 检查满四批后连续轮转。
 
 ## 串口配网
 
@@ -162,13 +162,15 @@ COLDCHAIN_MQTT=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 - 配网前核实主机 UTC。脚本生成随机启动标识并按 UTC 小时派生 MQTT 密码，通过串口先发送 CCI1 配置，再进行 CCW1 配网。串口未加密，需要可信物理连接。设备长期密钥不下发，派生密码也不能公开。设备只在 RAM 保存本次配置。重启或跨小时重连被拒时，复位并重新配网。
 - 板端以串口接收时间锚定单调时钟，使用系统时间校验证书有效期。TLS 连接校验主机名和 GlobalSign Root R3 信任链。固定 SDK 的 WS63 硬件适配层默认取消 ECDHE-RSA，MQTT 构建只在容器内移除这条禁用指令并开启证书时间检查，限定 P-256 与 AES-GCM，检查最终 ELF 中包含目标套件。根证书来自系统信任库，更新前核对[签发方证书](https://support.globalsign.com/ca-certificates/root-certificates/globalsign-root-certificates)及实际接入域名的证书链。
 - MQTT 独立任务按 QoS 1 发布采样，每 30 秒或满 30 条一组。即时事件单独发送。校时前的存储事件保留空时间，可按启动标识在 D1 核对。未启用 `COLDCHAIN_DURABLE=1` 的诊断配置将本次启动标识同时用作临时卷标识，不对应 Flash 中的历史批次；60 条采样和 8 条事件的 RAM 队列满时报告丢弃，无持久化补传或整卷确认。
-- 将配网完成后以 `Coldchain` 开头的串口状态行保存为 `mqtt.log`（至少连续 90 秒），使用 `python3 tests/firmware/bench.py 路径/mqtt.log` 核对时隙；云端入库情况通过 HTTPS 查询接口核对，PUBACK 不代表入库成功。
+- 将配网完成后以 `Coldchain` 开头的串口状态行保存为 `mqtt.log`（至少连续 30 秒），使用 `python3 tests/firmware/bench.py 路径/mqtt.log` 核对时隙；云端入库情况通过 HTTPS 查询接口核对，PUBACK 不代表入库成功。
 
 ## 真实传感器 GPIO 接线与检查
 
 已按实际接线使用 BearPi-Pico H3863 的 GPIO12 读取 DHT11 DATA、GPIO11 读取槽型光耦模块 OUT。驱动将两脚设为 GPIO 模式，DHT11 采用锁中断单总线时序读取，光耦输入每轮采样任务轮询并经 30 ms 去抖。启动日志会输出 `sensor_gpio=ready dht11=12 opto=11 open_level=0`。
 
 门状态配置为低电平表示开门（`open_level=0`），已与实物光耦状态及网页显示核对一致。DHT11 模块需与开发板共地，DATA 上拉至 3.3 V；裸传感器应确认外接上拉，GPIO 输入不得承受 5 V。温度读数只接受校验和及现有 0–50 ℃解码规则均通过的数据。
+
+DHT11 手册要求读取间隔大于 2 秒，因此当前固件保留完整的逐秒采集时隙，但只在 3 秒网格上尝试读取温度，其余时隙明确记录为 `not_due`。只有 `valid` 读数进入有效温度曲线和告警判断；`not_due` 与 `failed` 都不保存旧值冒充新采集，也不能据此声称温度达到逐秒连续覆盖。
 
 常规联调仅需构建并检查串口输出，不要启用 `COLDCHAIN_INIT_BLANK` 或 `COLDCHAIN_LOG_BATCHES`。确认 `sensor_gpio=ready` 与 `temp=valid` 正常后再进行云端数据核对。
 
@@ -185,5 +187,5 @@ COLDCHAIN_MQTT=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 - 启动只挂载已初始化且 bench.ndjson 校验通过的用户分区。首轮写入会逐槽替换 batch1.ndjson 至 batch4.ndjson 诊断缓存。需要留存旧诊断数据时先备份。原始 bench.ndjson 不变。禁止同时运行旧诊断轮转。
 - 使用带格式标识、长度、阈值、批次、启动标识和 CRC 的小端卷。每条样本到达时原子替换在写快照，重启时按短卷补传。只接受新卷格式，遇到旧卷或损坏文件停止写入，不自动格式化。每卷最多 30 条采样和 10 条温度事件，四个槽位正常可容纳约 120 秒，重启短卷会减少可用时长。
 - 批次版本、操作编号、生效时间和目标批次保存在根目录两个交替写入的带 CRC 属性中。封卷后要求有下一空槽并在本采样时隙内收到当前 MQTT 连接的 PINGRESP。写入新版本并读回后才报告变更。等待期间采样任务独立运行。连接中断清空未执行指令。
-- 每 30 秒时间窗口封卷，通常包含该窗口内 3 或 4 条 9 秒周期样本及其温度事件。仅 journal=sealed 表示写入和回读校验成功。write_ms 包含同步落盘及回读。journal=send 表示尝试发送，journal=retired 表示确认后回收。journal=dropped 表示 RAM 队列已满，必须计入缺失率。没有有效校时时 atMs 为 null。
+- 每 30 秒时间窗口封卷，通常包含 30 条逐秒样本及其温度事件。仅 journal=sealed 表示写入和回读校验成功。write_ms 包含同步落盘及回读。journal=send 表示尝试发送，journal=retired 表示确认后回收。journal=dropped 表示 RAM 队列已满，必须计入缺失率。没有有效校时时 atMs 为 null。
 - 四个完整卷覆盖约 120 秒，另有 60 项易失队列。当前待写样本已经写入其短卷快照；独立存储告警仍可能在断电时丢失。当前二进制文件依赖相同结构布局和编码版本，升级前应先确认待发送卷全部入库。写满后暂停落盘，仅在至少释放 2 个空闲槽或待写队列排空后再切回正常状态，避免积压回填引起告警抖动。挂载或校验失败不格式化。

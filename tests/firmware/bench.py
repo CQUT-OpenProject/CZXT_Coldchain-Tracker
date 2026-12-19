@@ -132,36 +132,36 @@ def main() -> None:
 
     start = find_index(
         lines,
-        lambda line: (m := SAMPLE_RE.search(line)) is not None and int(m[1]) % 90 == 0,
+        lambda line: (m := SAMPLE_RE.search(line)) is not None and int(m[1]) % 30 == 0,
         offset,
     )
     if start < 0:
-        fail("Capture a 90 s period beginning at an aligned sequence")
+        fail("Capture a 30 s period beginning at an aligned sequence")
     first = int(SAMPLE_RE.search(lines[start])[1])  # type: ignore[index]
     count = 0
     max_delay = 0
     for line in lines[start:]:
         if "Coldchain" not in line or ALLOWED_RE.search(line):
             continue
-        if count == 10:
+        if count == 30:
             break
         match = SAMPLE_RE.search(line)
         if not match:
             fail(f"Invalid diagnostic at slot {count}")
         seq, ms, status = match.groups()
-        expected = first + count * 9
+        expected = first + count
         if int(seq) != expected:
             fail(f"Expected seq {expected}, got {seq}")
         elapsed_seconds = int(ms) // 1000
-        if not expected <= elapsed_seconds < expected + 9:
+        if not expected <= elapsed_seconds < expected + 2:
             fail(f"Slot {count} elapsed_ms {ms} out of range for seq {expected}")
         if status not in ("valid", "failed"):
             fail(f"Invalid temperature status: {status}")
         max_delay = max(max_delay, int(ms) - expected * 1000)
         count += 1
-    if count != 10:
-        fail(f"Expected 10 samples, got {count}")
-    print(f"Verified 10 samples over 90 s, max schedule offset {max_delay} ms.")
+    if count != 30:
+        fail(f"Expected 30 samples, got {count}")
+    print(f"Verified 30 samples over 30 s, max schedule offset {max_delay} ms.")
 
 
 if __name__ == "__main__":

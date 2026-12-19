@@ -140,8 +140,7 @@ int bench_store(const Config *config, const Window *window, BenchReport *report)
         if (strcmp(state, "blank") != 0 || window->count != 10)
             return LFS_ERR_INVAL;
         for (size_t i = 0; i < 10; ++i) {
-            if (window->ticks[i].sample.seq != i * TRACKER_SAMPLE_SECONDS ||
-                window->ticks[i].has_event)
+            if (window->ticks[i].sample.seq != i || window->ticks[i].has_event)
                 return LFS_ERR_INVAL;
         }
         cfg.context = &fs; // 仅在首次初始化空白分区时允许写入。
@@ -231,13 +230,10 @@ int bench_batches(BatchLog *log, const Config *config, const Window *window)
     rc = scan(&fs, &current);
     if (!rc && window) {
         if (current.generation == UINT32_MAX || current.generation != log->generation ||
-            current.count != log->count || window->count != 10 ||
-            window->first_seq % (10 * TRACKER_SAMPLE_SECONDS) != 0)
+            current.count != log->count || window->count != 10 || window->first_seq % 10 != 0)
             rc = LFS_ERR_INVAL;
         for (size_t i = 0; !rc && i < 10; ++i) {
-            if (window->ticks[i].sample.seq !=
-                    window->first_seq + i * TRACKER_SAMPLE_SECONDS ||
-                window->ticks[i].has_event)
+            if (window->ticks[i].sample.seq != window->first_seq + i || window->ticks[i].has_event)
                 rc = LFS_ERR_INVAL;
         }
         if (!rc) {
