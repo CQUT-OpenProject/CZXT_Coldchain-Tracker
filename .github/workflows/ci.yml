@@ -84,7 +84,7 @@ jobs:
       - run: vp run plan:firmware
         env:
           COLDCHAIN_MQTT: '1'
-          COLDCHAIN_LOG_BATCHES: '1'
+          COLDCHAIN_DURABLE: '1'
       - name: Verify firmware checksums
         run: |
           cd build/ws63/output-*
