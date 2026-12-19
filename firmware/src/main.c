@@ -236,14 +236,14 @@ static int acquisition(void *data)
             }
             ++slots;
             attempts += s->reading != TEMP_NOT_DUE;
-            osal_printk("Coldchain: seq=%u elapsed_ms=%u temp=%s value10=%d door=%s opto=%d simulated_e6=%d,%d\r\n",
+            osal_printk("Coldchain: seq=%u elapsed_ms=%u temp=%s value10=%d door=%s opto=%d\r\n",
                         (unsigned int)s->seq, (unsigned int)(now.uptime_ms - tracker.origin_ms),
                         s->reading == TEMP_VALID ? "valid" :
                         s->reading == TEMP_FAILED ? "failed" : "not_due",
                         s->reading == TEMP_VALID ? s->temp10 : 0,
                         s->door == DOOR_OPEN ? "open" :
                         s->door == DOOR_CLOSED ? "closed" : "error",
-                        opto_level, s->lat_e6, s->lon_e6);
+                        opto_level);
         }
         osal_msleep(20);
     }

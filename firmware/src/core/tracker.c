@@ -49,7 +49,6 @@ bool tracker_tick(Tracker *t, Stamp now, ReadFrame read, void *context, Tick *ou
     Alarm previous = t->latest.alarm;
     Sample s = { .time = now, .seq = seq, .door = t->door, .storage = t->storage,
                  .alarm = previous };
-    route_position(elapsed, &s.lat_e6, &s.lon_e6);
     *out = (Tick){0};
     if (now.uptime_ms >= t->next_read_ms) {
         uint8_t frame[5];

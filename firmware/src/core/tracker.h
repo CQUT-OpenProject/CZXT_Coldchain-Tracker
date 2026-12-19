@@ -30,7 +30,6 @@ typedef struct {
     Alarm alarm;
     Door door;
     Storage storage;
-    int lat_e6, lon_e6;
 } Sample;
 
 typedef struct {
@@ -54,7 +53,6 @@ typedef struct {
 bool tracker_init(Tracker *t, Config config, uint64_t origin_ms);
 void tracker_opto(Tracker *t, uint64_t now_ms, int level);
 bool dht11_decode(const uint8_t frame[5], int *temp10);
-void route_position(uint64_t elapsed_ms, int *lat_e6, int *lon_e6);
 
 // 板级输入适配接口；GPIO 分配与极性集中在 board_inputs.c。
 bool board_inputs_init(void);

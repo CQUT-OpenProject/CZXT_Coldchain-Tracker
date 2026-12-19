@@ -88,9 +88,6 @@ static void inputs(void)
     assert(tracker_tick(&t, (Stamp){10100, -1}, read_frame, &temp, &tick));
     assert(!window_push(&missing, 10, &tick));
     assert(missing.ticks[0].sample.seq == 9);
-    int lat, lon;
-    route_position(120000, &lat, &lon);
-    assert(lat == 22300000 && lon == 114100000);
 }
 
 static char scratch[1024];
@@ -117,7 +114,7 @@ static void run_cycle(lfs_t *fs)
         tracker_opto(&t, stamp.uptime_ms, 1);
         Tick tick = {0};
         assert(tracker_tick(&t, stamp, read_frame, &values[i / 3], &tick));
-        assert(tick.sample.seq == i && tick.sample.lon_e6 == 114100000 + (int)i * 60);
+        assert(tick.sample.seq == i);
         assert((tick.sample.reading != TEMP_NOT_DUE) == (i % 3 == 0));
         reads += tick.sample.reading != TEMP_NOT_DUE;
         if (i == 6) {
