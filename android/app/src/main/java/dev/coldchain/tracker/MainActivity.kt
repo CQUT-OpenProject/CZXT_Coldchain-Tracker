@@ -1,17 +1,15 @@
 package dev.coldchain.tracker
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
-import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -25,10 +23,18 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
+    private lateinit var root: FrameLayout
+    private val back = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = webView.goBack()
+    }
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
     private lateinit var errorPanel: LinearLayout
@@ -37,36 +43,19 @@ class MainActivity : Activity() {
     private lateinit var retryButton: Button
 
     private var trustedUrl: String? = null
-    private var trustedHost: String? = null
+    private var trustedOrigin: Origin? = null
     private var mainFrameFailed = false
-    private var backCallback: OnBackInvokedCallback? = null
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val configured = getString(R.string.web_url).trim()
-        val parsed = Uri.parse(configured)
-        val valid = parsed.scheme.equals("https", ignoreCase = true) && !parsed.host.isNullOrBlank()
-        if (valid) {
-            trustedUrl = configured
-            trustedHost = parsed.host
-        }
-
-        val root = FrameLayout(this)
+        trustedOrigin = httpsOrigin(configured)
+        if (trustedOrigin != null) trustedUrl = configured
+        enableEdgeToEdge()
+        root = FrameLayout(this)
         root.setBackgroundColor(Color.WHITE)
         applySystemBarInsets(root)
-
-        webView = WebView(this)
-        with(webView.settings) {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = false
-            allowContentAccess = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            useWideViewPort = true
-            loadWithOverviewMode = true
-        }
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -75,13 +64,6 @@ class MainActivity : Activity() {
 
         errorPanel = buildErrorPanel()
 
-        root.addView(
-            webView,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
         root.addView(
             progressBar,
             FrameLayout.LayoutParams(
@@ -99,7 +81,7 @@ class MainActivity : Activity() {
         )
 
         setContentView(root)
-        configureBackNavigation()
+        onBackPressedDispatcher.addCallback(this, back)
         configureWebView()
 
         val initialUrl = trustedUrl
@@ -140,14 +122,7 @@ class MainActivity : Activity() {
             text = "重试"
             setOnClickListener {
                 val url = trustedUrl ?: return@setOnClickListener
-                val current = webView.url?.let { Uri.parse(it) }
-                if (current != null && isTrustedUri(current)) {
-                    mainFrameFailed = false
-                    hideError()
-                    webView.reload()
-                } else {
-                    loadTrustedPage(url)
-                }
+                loadTrustedPage(url)
             }
         }
 
@@ -157,7 +132,17 @@ class MainActivity : Activity() {
         return panel
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
+        webView = WebView(this)
+        root.addView(webView, 0)
+        with(webView.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 progressBar.progress = newProgress
@@ -166,13 +151,33 @@ class MainActivity : Activity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (view !== webView) return true
+                destroyBrowser()
+                configureWebView()
+                showError("页面进程已退出", "重试将重新读取设备状态。", true)
+                return true
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                back.isEnabled = view.canGoBack()
+            }
+
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? {
+                if (isTrustedUri(request.url)) return null
+                return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), null)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return true
                 return !isTrustedUri(uri)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                val uri = if (url != null) Uri.parse(url) else null
+                val uri = if (url != null) url.toUri() else null
                 if (uri == null || !isTrustedUri(uri)) {
                     mainFrameFailed = true
                     view?.stopLoading()
@@ -194,7 +199,7 @@ class MainActivity : Activity() {
                     webView.visibility = View.VISIBLE
                     errorPanel.visibility = View.GONE
                 }
-                syncBackCallback()
+                back.isEnabled = webView.canGoBack()
             }
 
             override fun onReceivedError(
@@ -247,9 +252,7 @@ class MainActivity : Activity() {
     }
 
     private fun isTrustedUri(uri: Uri): Boolean {
-        val host = trustedHost ?: return false
-        return uri.scheme.equals("https", ignoreCase = true) &&
-            uri.host.equals(host, ignoreCase = true)
+        return trustedOrigin != null && httpsOrigin(uri.toString()) == trustedOrigin
     }
 
     private fun loadTrustedPage(url: String) {
@@ -273,56 +276,12 @@ class MainActivity : Activity() {
     }
 
     private fun applySystemBarInsets(view: View) {
-        view.setOnApplyWindowInsetsListener { target, insets ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val bars = insets.getInsets(
-                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
-                )
-                target.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            } else {
-                @Suppress("DEPRECATION")
-                target.setPadding(
-                    insets.systemWindowInsetLeft,
-                    insets.systemWindowInsetTop,
-                    insets.systemWindowInsetRight,
-                    insets.systemWindowInsetBottom,
-                )
-            }
-            insets
+        ViewCompat.setOnApplyWindowInsetsListener(view) { target, insets ->
+            val mask = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            val bars = insets.getInsets(mask)
+            target.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets.inset(bars.left, bars.top, bars.right, bars.bottom)
         }
-    }
-
-    private fun configureBackNavigation() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            backCallback = OnBackInvokedCallback {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                }
-            }
-        }
-    }
-
-    private fun syncBackCallback() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val callback = backCallback ?: return
-            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
-            if (webView.canGoBack()) {
-                onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                    callback,
-                )
-            }
-        }
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && webView.canGoBack()) {
-            webView.goBack()
-            return
-        }
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
     }
 
     override fun onResume() {
@@ -335,11 +294,14 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    override fun onDestroy() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
-        }
+    private fun destroyBrowser() {
+        back.isEnabled = false
+        root.removeView(webView)
         webView.destroy()
+    }
+
+    override fun onDestroy() {
+        destroyBrowser()
         super.onDestroy()
     }
 

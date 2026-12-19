@@ -1,5 +1,5 @@
 plugins {
-    id("com.android.application") version "9.5.2"
+    id("com.android.application") version "9.5.3"
 }
 
 android {
@@ -16,4 +16,10 @@ android {
     buildFeatures {
         resValues = true
     }
+}
+
+dependencies {
+    implementation("androidx.activity:activity:1.13.1")
+    implementation("androidx.core:core-ktx:1.20.0")
+    testImplementation("junit:junit:4.13.2")
 }
