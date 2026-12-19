@@ -35,7 +35,7 @@ size_t window_fragment(const Window *w, const Config *config, size_t *cursor,
         if (i != *cursor) {
             dst[pos++] = ',';
         }
-        // Reserve one byte for the closing bracket in addition to the encoder's NUL.
+        // 除编码器所需的结尾 NUL 外，另为右方括号预留 1 字节。
         size_t n = sample_json(config, &tick->sample, dst + pos, capacity - pos - 1);
         if (!n) {
             break;

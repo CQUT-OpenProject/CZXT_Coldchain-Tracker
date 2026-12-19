@@ -5,9 +5,17 @@
 #include "systick.h"
 #include "platform_core.h"
 
-// BearPi-Pico H3863 GPIO numbers as wired by the user.
+#if defined(__has_include) && __has_include("board.local.h")
+#include "board.local.h"
+#endif
+
+// BearPi-Pico H3863 实际接线对应的 GPIO 编号；可通过 board.local.h 或编译宏覆盖。
+#ifndef DHT11_PIN
 #define DHT11_PIN GPIO_12
+#endif
+#ifndef OPTO_PIN
 #define OPTO_PIN GPIO_11
+#endif
 
 #define DHT11_START_US 18000u
 #define DHT11_EDGE_TIMEOUT_US 120u
@@ -24,8 +32,7 @@ bool board_inputs_init(void)
 {
     uapi_pin_init();
     uapi_gpio_init();
-    // DHT DATA uses an internal pull-up as a fallback; retain an external
-    // pull-up on bare sensors. The optocoupler module drives its OUT pin.
+    // DHT DATA 启用内部上拉作为兜底；裸传感器仍需保留外部上拉。光耦模块自行驱动 OUT 引脚。
     if (uapi_pin_set_mode(DHT11_PIN, PIN_MODE_0) != ERRCODE_SUCC ||
         uapi_pin_set_pull(DHT11_PIN, PIN_PULL_TYPE_UP) != ERRCODE_SUCC ||
         uapi_gpio_set_dir(DHT11_PIN, GPIO_DIRECTION_INPUT) != ERRCODE_SUCC ||
@@ -56,8 +63,7 @@ bool board_read_dht11(void *context, uint8_t frame[5])
     uapi_systick_delay_us(DHT11_START_US);
     if (uapi_gpio_set_dir(DHT11_PIN, GPIO_DIRECTION_INPUT) != ERRCODE_SUCC) return false;
 
-    // Keep the short response and 40-bit timing window stable against task/ISR
-    // preemption. The bounded critical section lasts only for one DHT11 frame.
+    // 锁定中断以保护短响应与 40 位数据时序不被任务或中断抢占；临界区仅覆盖单帧 DHT11 读取。
     unsigned key = osal_irq_lock();
     bool success = false;
     if (!wait_level(DHT11_PIN, GPIO_LEVEL_LOW) ||

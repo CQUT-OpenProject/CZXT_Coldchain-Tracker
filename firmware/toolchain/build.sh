@@ -2,12 +2,15 @@
 set -euo pipefail
 cd /sdk
 tar -xf /sdk.tar
-# Keep the SDK checkout untouched. Its default blinky demo drives GPIO 2.
+# 保持 SDK 检出目录原状；其默认 blinky 示例会驱动 GPIO 2。
 config=build/config/target_config/ws63/menuconfig/acore/ws63_liteos_app.config
 grep -q '^CONFIG_SAMPLE_SUPPORT_BLINKY=y' "$config"
 sed -i 's/^CONFIG_SAMPLE_SUPPORT_BLINKY=y.*/# CONFIG_SAMPLE_SUPPORT_BLINKY is not set/' "$config"
 mkdir application/samples/custom
 cp -R /project/src /project/CMakeLists.txt application/samples/custom/
+if [[ -f /project/board.local.h ]]; then
+    cp /project/board.local.h application/samples/custom/src/board/board.local.h
+fi
 if [[ ${COLDCHAIN_INIT_BLANK:-0} == 1 ]]; then
     echo "Bench firmware: initialize ONLY erased partition 0x30"
     sed -i '1i#define COLDCHAIN_INIT_BLANK 1' application/samples/custom/src/main.c
@@ -20,15 +23,15 @@ if [[ ${COLDCHAIN_WIFI:-0} == 1 ]]; then
     sed -i '1i#define COLDCHAIN_WIFI 1' application/samples/custom/src/main.c
 fi
 if [[ ${COLDCHAIN_MQTT:-0} == 1 ]]; then
-    # The pinned WS63 hardware adapter undefines ECDHE-RSA even when the TLS config enables it.
+    # 固定版本 WS63 硬件适配层即使在 TLS 配置启用后仍会取消定义 ECDHE-RSA。
     adapter=open_source/mbedtls/mbedtls_v3.1.0/harden/platform/connect/mbedtls_platform_hardware_config.h
     grep -q '^#undef MBEDTLS_KEY_EXCHANGE_ECDHE_RSA_ENABLED' "$adapter"
     sed -i '/^#undef MBEDTLS_KEY_EXCHANGE_ECDHE_RSA_ENABLED/d' "$adapter"
     sed -i '/"CONFIG_NO_VERIFY_TLS_TIME",/d' build/config/target_config/ws63/config.py
-    sed -i '1i#define COLDCHAIN_MQTT 1' application/samples/custom/src/{main,wifi_task}.c
+    sed -i '1i#define COLDCHAIN_MQTT 1' application/samples/custom/src/main.c application/samples/custom/src/net/wifi_task.c
 fi
 if [[ ${COLDCHAIN_DURABLE:-0} == 1 ]]; then
-    sed -i '1i#define COLDCHAIN_DURABLE 1' application/samples/custom/src/{main,cloud_task}.c
+    sed -i '1i#define COLDCHAIN_DURABLE 1' application/samples/custom/src/main.c application/samples/custom/src/net/cloud_task.c
 fi
 python3 build.py ws63-liteos-app -j6
 target=ws63-liteos-app
@@ -51,8 +54,8 @@ case "${1:-build}" in
   *) exit 2 ;;
 esac
 
-# SDK 08d28809 param_sector.json: imageA spans flash offsets [0x30000,0x270000).
-# The package uses absolute addresses, with flash mapped at 0x200000.
+# SDK 08d28809 param_sector.json：imageA 占用 Flash 偏移 [0x30000,0x270000)。
+# 固件包使用绝对地址，Flash 映射基址为 0x200000。
 cat > /tmp/app.conf <<'LAYOUT'
 size=0x600000
 protect=0:0x230000

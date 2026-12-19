@@ -48,7 +48,7 @@ static int erase(const struct lfs_config *c, lfs_block_t block)
 static int sync_flash(const struct lfs_config *c)
 {
     (void)c;
-    return 0; // SFC register operations complete synchronously.
+    return 0; // SFC 寄存器操作同步完成。
 }
 
 static int create_batch(lfs_t *fs, const char *name, const Config *config, const Window *w, uint32_t generation)
@@ -64,7 +64,7 @@ static int create_batch(lfs_t *fs, const char *name, const Config *config, const
         if (bytes > BLOCK_SIZE) return LFS_ERR_FBIG;
         crc = lfs_crc(crc, line, n + 1);
     }
-    // Commit the expected checksum atomically with the file data.
+    // 将预期校验值与文件数据一并原子提交。
     struct lfs_attr attrs[] = {
         { .type = 1, .buffer = &crc, .size = sizeof(crc) },
         { .type = 2, .buffer = &generation, .size = sizeof(generation) }
@@ -121,7 +121,7 @@ int bench_store(const Config *config, const Window *window, BenchReport *report)
         for (size_t i = 0; i < 10; ++i) {
             if (window->ticks[i].sample.seq != i || window->ticks[i].has_event) return LFS_ERR_INVAL;
         }
-        cfg.context = &fs; // Permit mutations only during first provisioning.
+        cfg.context = &fs; // 仅在首次初始化空白分区时允许写入。
         int rc = lfs_format(&fs, &cfg);
         if (rc) return rc;
         rc = lfs_mount(&fs, &cfg);
@@ -162,7 +162,7 @@ static int scan(lfs_t *fs, BatchLog *log)
         if (rc) return rc;
         uint32_t gen;
         rc = lfs_getattr(fs, names[i], 2, &gen, sizeof(gen));
-        if (rc == LFS_ERR_NOATTR) gen = i + 1; // Legacy append-only files.
+        if (rc == LFS_ERR_NOATTR) gen = i + 1; // 兼容旧版只追加文件。
         else if (rc < 0) return rc;
         else if (rc != sizeof(gen)) return LFS_ERR_CORRUPT;
         if (!gen || (gen - 1) % LOG_CAPACITY != i) return LFS_ERR_CORRUPT;
@@ -203,7 +203,7 @@ int bench_batches(BatchLog *log, const Config *config, const Window *window)
             volume[5] += index;
             batch.volume = volume;
             cfg.context = &fs;
-            // A reset before rename leaves the previous ring intact.
+            // 若在重命名前复位，旧循环日志保持完整。
             const char *temp = "bench-next.tmp";
             rc = lfs_remove(&fs, temp);
             if (rc == LFS_ERR_NOENT) rc = 0;
@@ -255,7 +255,7 @@ int volume_open(void)
     rc = verify_batch(&journal, FILE_NAME, &original);
     if (!rc) {
         journal_cfg.context = &journal;
-        // Only a verified confirmation can rename a pending file to this tombstone.
+        // 仅在收到已校验的整卷确认后才允许将待确认文件重命名为此墓碑文件。
         rc = lfs_remove(&journal, "confirmed");
         if (rc == LFS_ERR_NOENT) rc = 0;
     }
@@ -292,7 +292,7 @@ int volume_save(unsigned slot, Volume *data)
     int rc = volume_load(slot, &check_volume);
     if (rc != LFS_ERR_NOENT) return rc ? rc : LFS_ERR_EXIST;
     if (!data->count || data->count > 30 || data->events > 10) return LFS_ERR_INVAL;
-    // Migrate only the disposable diagnostic ring. Never touch bench.ndjson.
+    // 仅迁移可丢弃的诊断循环槽位，禁止改动 bench.ndjson。
     struct lfs_info info;
     rc = lfs_stat(&journal, names[slot], &info);
     if (!rc) {

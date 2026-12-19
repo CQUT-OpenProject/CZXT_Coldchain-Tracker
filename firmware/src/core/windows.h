@@ -7,11 +7,11 @@ typedef struct {
     size_t count;
 } Window;
 
-// One instance per consumer. A nonempty closed window stays intact until accepted.
+// 每个消费方各持有一个实例；非空已关闭窗口在被接收前保持不变。
 bool window_due(const Window *w, unsigned seconds, uint64_t elapsed_ms);
 bool window_push(Window *w, unsigned seconds, const Tick *tick);
 
-// Encodes whole ticks as an array of records. Cursor advances only on success.
-// A retry uses the original cursor and the same payload capacity.
+// 将完整时隙编码为记录数组；仅在成功时推进游标。
+// 重试时必须沿用原游标和相同容量上限。
 size_t window_fragment(const Window *w, const Config *config, size_t *cursor,
                        char *dst, size_t capacity);

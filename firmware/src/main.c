@@ -13,10 +13,17 @@
 #define COLDCHAIN_INIT_BLANK 0
 #endif
 
-// Bench diagnostics only. Never publish these local identifiers.
+#if defined(__has_include) && __has_include("board.local.h")
+#include "board.local.h"
+#endif
+#ifndef OPTO_OPEN_LEVEL
+#define OPTO_OPEN_LEVEL 0
+#endif
+
+// 仅用于台架诊断，禁止对外发布这些本地标识。
 static const Config bench = {
     .device = "bench", .batch = "offline", .boot = "local", .volume = "bench",
-    .low10 = 20, .high10 = 80, .open_level = 0, .debounce_ms = 30
+    .low10 = 20, .high10 = 80, .open_level = OPTO_OPEN_LEVEL, .debounce_ms = 30
 };
 
 static BenchReport report;
@@ -132,7 +139,7 @@ static void enqueue_tick(Tracker *t, const Tick *tick)
     if (!logging) return;
     Stamp now = tick->sample.time;
     if (window_due(&buffers[active], 10, now.uptime_ms - t->origin_ms)) {
-        // A queued buffer belongs to the writer until its completion arrives.
+        // 已入队的缓冲区归写入任务所有，直到收到完成通知。
         if (pending || osal_msg_queue_write_copy(requests, &active, sizeof(active), 0) != 0) {
             stop_log(t, now, LFS_ERR_IO);
             return;
@@ -152,7 +159,7 @@ static int acquisition(void *data)
         osal_printk("Coldchain: sensor_gpio=init_error\r\n");
         return -1;
     }
-    osal_printk("Coldchain: sensor_gpio=ready dht11=12 opto=11 assumed_open_level=0\r\n");
+    osal_printk("Coldchain: sensor_gpio=ready dht11=12 opto=11 open_level=%d\r\n", OPTO_OPEN_LEVEL);
     const char *flash = flash_probe();
     osal_printk("Coldchain: flash_probe=%s\r\n", flash);
     static Window first;
@@ -197,7 +204,7 @@ static int acquisition(void *data)
             if (tick.has_event) cloud_event(&tick.event);
 #endif
 #if COLDCHAIN_LOG_BATCHES
-            // The diagnostic ring stores samples only. Events use the cloud queue above.
+            // 诊断循环日志仅保存采样，事件通过上方云端队列发送。
             tick.has_event = false;
             enqueue_tick(&tracker, &tick);
 #endif

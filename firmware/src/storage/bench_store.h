@@ -6,10 +6,10 @@ typedef struct {
     uint32_t crc;
 } BenchReport;
 
-// NULL window only verifies. A complete first window requests blank-only setup.
+// window 为 NULL 时仅做只读校验；传入完整的首个窗口时仅允许初始化空白分区。
 int bench_store(const Config *config, const Window *window, BenchReport *report);
 
-// 8 blocks minus 2 metadata blocks, the initial bench file and one spare.
+// 共 8 个块：扣除 2 个元数据块、1 个初始 bench 文件和 1 个空闲暂存块。
 #define LOG_CAPACITY 4
 typedef struct {
     BenchReport files[LOG_CAPACITY];
@@ -18,11 +18,11 @@ typedef struct {
     unsigned free_blocks;
 } BatchLog;
 
-// NULL window verifies the existing files, otherwise append one complete batch.
-// Single storage task only. Rotates only the four diagnostic files.
+// window 为 NULL 时校验现有文件，否则写入一个完整批次。
+// 仅限单一存储任务调用，仅轮转 4 个诊断文件。
 int bench_batches(BatchLog *log, const Config *config, const Window *window);
 
-// A fixed-size sealed volume fits one 4 KiB block. Only the storage task touches LittleFS.
+// 固定大小的封存卷可放入单个 4 KiB 块；仅存储任务操作 LittleFS。
 typedef struct {
     char device[65], boot[17], volume[48];
     unsigned count, events;

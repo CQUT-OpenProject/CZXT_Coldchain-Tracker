@@ -46,7 +46,7 @@ bool cloud_decode(const char *line, size_t size, CloudLogin *login)
     return true;
 }
 
-// These two MQTT 3.1.1 packet types are bounded to two remaining-length bytes.
+// 这两类 MQTT 3.1.1 报文的剩余长度限定在两字节以内。
 static size_t finish(uint8_t *dst, size_t n, uint8_t type)
 {
     size_t len = n - 3;
@@ -149,7 +149,7 @@ uint64_t ntp_epoch(const uint8_t reply[48], const uint8_t nonce[8])
         seconds = seconds * 256 + reply[40+i];
         fraction = fraction * 256 + reply[44+i];
     }
-    // A zero transmit timestamp means unspecified, not the 2036 era rollover.
+    // 发送时间戳为 0 表示未指定，不能按 2036 年纪元回绕处理。
     if (!seconds && !fraction) return 0;
     seconds -= 2208988800u;
     if (seconds < 1704067200u || seconds >= 2147483648u) return 0;
@@ -164,7 +164,7 @@ size_t mqtt_subscribe(uint8_t *dst, size_t cap, const char *device)
     dst[3] = 0;
     dst[4] = 1;
     size_t n = 5 + put_string(dst + 5, topic);
-    dst[n++] = 0; // QoS 0, lost receipts cause idempotent re-delivery.
+    dst[n++] = 0; // 使用 QoS 0；回执丢失时会幂等重发。
     return finish(dst, n, 0x82);
 }
 
@@ -178,7 +178,7 @@ bool mqtt_receipt(const uint8_t *body, size_t n, const char *device, const char 
     body += len + 2;
     n -= len + 2;
     if (n == 68) return !memcmp(body, receipt, n);
-    // Accept the system topic wrapper only for an exact content string.
+    // 仅当系统主题包装中的 content 字段与预期回执完全一致时才接受。
     const char key[] = "\"content\"";
     for (size_t i = 0; i + sizeof(key) <= n; ++i) {
         if (memcmp(body + i, key, sizeof(key) - 1)) continue;

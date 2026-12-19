@@ -2,7 +2,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 
-// The identifiers are restricted to the unescaped JSON-safe alphabet at init.
+// 标识字段在初始化时已限制为无需转义的 JSON 安全字符集。
 static size_t header(const Config *c, Stamp time, char *dst, size_t size)
 {
     char utc[24] = "null";
@@ -16,7 +16,7 @@ static size_t header(const Config *c, Stamp time, char *dst, size_t size)
     return n > 0 && (size_t)n < size ? (size_t)n : 0;
 }
 
-// Avoid a dependency on floating-point printf support in the board SDK.
+// 避免依赖板端 SDK 的浮点 printf 支持。
 static void degrees(char dst[16], int tenths)
 {
     unsigned magnitude = tenths < 0 ? 0u - (unsigned)tenths : (unsigned)tenths;
