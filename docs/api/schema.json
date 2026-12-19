@@ -82,26 +82,6 @@
         "door": {
           "enum": ["open", "closed", "error"]
         },
-        "position": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "source": {
-              "const": "simulated"
-            },
-            "lat": {
-              "type": "number",
-              "minimum": -90,
-              "maximum": 90
-            },
-            "lon": {
-              "type": "number",
-              "minimum": -180,
-              "maximum": 180
-            }
-          },
-          "required": ["source", "lat", "lon"]
-        },
         "lowC": {
           "type": "number"
         },
@@ -125,7 +105,6 @@
         "seq",
         "temperature",
         "door",
-        "position",
         "lowC",
         "highC",
         "alarm",

@@ -25,7 +25,7 @@ Worker 在 D1 提交后签名调用[消息下发](https://support.huaweicloud.co
 
 ## 本机链路诊断
 
-只在目标设备没有连接 MQTT 时运行，避免同一身份的连接相互挤占。需事先在目标 D1 登记设备及独立的 `host-diagnostics` 批次。通过环境变量 `COLDCHAIN_API_BASE`（或 `--api-base`）指定 `https://<your-domain>/api/v1/devices/`。默认只验证 MQTT 登录。加上 `--send` 会向线上发送一条无传感器诊断记录，使用随机启动和卷标识、失败测温和模拟位置。该记录会出现在设备的最新状态和历史查询中。
+只在目标设备没有连接 MQTT 时运行，避免同一身份的连接相互挤占。需事先在目标 D1 登记设备及独立的 `host-diagnostics` 批次。通过环境变量 `COLDCHAIN_API_BASE`（或 `--api-base`）指定 `https://<your-domain>/api/v1/devices/`。默认只验证 MQTT 登录。加上 `--send` 会向线上发送一条无传感器诊断记录，使用随机启动和卷标识及失败测温。该记录会出现在设备的最新状态和历史查询中。
 
 ```sh
 python3 -m venv build/iotda-check

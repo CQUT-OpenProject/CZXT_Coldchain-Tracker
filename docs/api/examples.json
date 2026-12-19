@@ -17,11 +17,6 @@
           "valueC": null
         },
         "door": "closed",
-        "position": {
-          "source": "simulated",
-          "lat": 22.3,
-          "lon": 114.107
-        },
         "lowC": 2,
         "highC": 8,
         "alarm": "normal",
@@ -77,11 +72,6 @@
             "valueC": 9
           },
           "door": "closed",
-          "position": {
-            "source": "simulated",
-            "lat": 22.3,
-            "lon": 114.1
-          },
           "lowC": 2,
           "highC": 8,
           "alarm": "high",
@@ -104,11 +94,6 @@
             "valueC": null
           },
           "door": "open",
-          "position": {
-            "source": "simulated",
-            "lat": 22.3,
-            "lon": 114.101
-          },
           "lowC": 2,
           "highC": 8,
           "alarm": "high",
@@ -131,11 +116,6 @@
             "valueC": null
           },
           "door": "closed",
-          "position": {
-            "source": "simulated",
-            "lat": 22.3,
-            "lon": 114.10199999999999
-          },
           "lowC": 2,
           "highC": 8,
           "alarm": "high",
@@ -158,11 +138,6 @@
             "valueC": null
           },
           "door": "closed",
-          "position": {
-            "source": "simulated",
-            "lat": 22.3,
-            "lon": 114.103
-          },
           "lowC": 2,
           "highC": 8,
           "alarm": "high",
@@ -185,11 +160,6 @@
             "valueC": null
           },
           "door": "closed",
-          "position": {
-            "source": "simulated",
-            "lat": 22.3,
-            "lon": 114.104
-          },
           "lowC": 2,
           "highC": 8,
           "alarm": "high",
@@ -212,11 +182,6 @@
             "valueC": null
           },
           "door": "closed",
-          "position": {
-            "source": "simulated",
-            "lat": 22.3,
-            "lon": 114.10499999999999
-          },
           "lowC": 2,
           "highC": 8,
           "alarm": "high",
@@ -239,11 +204,6 @@
             "valueC": 8
           },
           "door": "closed",
-          "position": {
-            "source": "simulated",
-            "lat": 22.3,
-            "lon": 114.106
-          },
           "lowC": 2,
           "highC": 8,
           "alarm": "normal",
@@ -266,11 +226,6 @@
             "valueC": null
           },
           "door": "closed",
-          "position": {
-            "source": "simulated",
-            "lat": 22.3,
-            "lon": 114.107
-          },
           "lowC": 2,
           "highC": 8,
           "alarm": "normal",
