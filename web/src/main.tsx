@@ -1,8 +1,14 @@
 import {
-  InboxOutlined,
+  CheckCircleOutlined,
+  ClockCircleOutlined,
+  DashboardOutlined,
+  DatabaseOutlined,
+  EnvironmentOutlined,
+  ExclamationCircleOutlined,
+  InfoCircleOutlined,
+  LockOutlined,
   ReloadOutlined,
-  SafetyCertificateOutlined,
-  ThunderboltOutlined,
+  UnlockOutlined,
   WarningOutlined
 } from '@ant-design/icons'
 import {
@@ -14,15 +20,17 @@ import {
   ConfigProvider,
   Empty,
   Layout,
+  Popover,
   Row,
-  Select,
   Segmented,
+  Select,
   Space,
   Spin,
   Statistic,
   Tag,
   Timeline,
-  Typography
+  Typography,
+  theme
 } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -38,6 +46,8 @@ const TemperatureChart = lazy(() => import('./TemperatureChart'))
 const deviceId = (import.meta.env.VITE_DEVICE_ID ?? '').trim()
 const api = deviceId ? `/api/v1/devices/${encodeURIComponent(deviceId)}` : ''
 const refreshMs = 10_000
+const fontFamily =
+  '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif'
 
 type Temperature = { status: 'valid' | 'failed' | 'not_due'; valueC: number | null }
 type SampleRecord = {
@@ -84,6 +94,19 @@ type Batch = {
 }
 type ListResponse<T> = { items: Array<Received<T>>; nextCursor: string | null }
 
+function usePrefersDark() {
+  const [dark, setDark] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+  )
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = (event: MediaQueryListEvent) => setDark(event.matches)
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+  return dark
+}
+
 function formatTime(ms: number | null | undefined, seconds = true) {
   if (ms == null) return '时间未校准'
   return new Intl.DateTimeFormat('zh-CN', {
@@ -95,10 +118,34 @@ function formatTime(ms: number | null | undefined, seconds = true) {
   }).format(ms)
 }
 
+function formatClock(ms: number | null | undefined) {
+  if (ms == null) return '时间未校准'
+  const date = new Date(ms)
+  const today = new Date()
+  const sameDay =
+    date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() &&
+    date.getDate() === today.getDate()
+  return sameDay
+    ? new Intl.DateTimeFormat('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23'
+      }).format(date)
+    : formatTime(ms)
+}
+
+function formatCoordinate(lat: number, lon: number) {
+  const ns = lat >= 0 ? 'N' : 'S'
+  const ew = lon >= 0 ? 'E' : 'W'
+  return `${Math.abs(lat).toFixed(3)}°${ns}, ${Math.abs(lon).toFixed(3)}°${ew}`
+}
+
 function tempLabel(temperature: Temperature) {
   if (temperature.status === 'valid' && temperature.valueC != null)
     return `${temperature.valueC.toFixed(1)} °C`
-  return temperature.status === 'failed' ? '读取失败' : '等待读数'
+  return temperature.status === 'failed' ? '读取失败' : '—'
 }
 
 async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -111,7 +158,7 @@ async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
     const body = (await response.json().catch(() => null)) as {
       error?: { message?: string }
     } | null
-    throw new Error(body?.error?.message ?? `服务暂不可用（${response.status}）`)
+    throw new Error(body?.error?.message ?? '无法连接到服务，请稍后重试')
   }
   return response.json() as Promise<T>
 }
@@ -127,11 +174,13 @@ function ReportStatus({ latest, failed }: { latest: LatestResponse; failed: bool
   const age = receivedAt == null ? null : Math.max(0, Math.floor((now - receivedAt) / 1000))
   const [label, status] = reportStatus(now, receivedAt, latest?.latest.record.atMs, failed)
   return (
-    <div className="sync-indicator">
+    <div className="sync-indicator" aria-live="polite">
       <Badge status={status} />
-      <span>{label}</span>
+      <span className="sync-label">{label}</span>
       {age != null && (
-        <span>上次接收 {age < 60 ? age + ' 秒' : Math.floor(age / 60) + ' 分钟'}前</span>
+        <span className="sync-age">
+          上次接收 {age < 60 ? `${age} 秒` : `${Math.floor(age / 60)} 分钟`}前
+        </span>
       )}
     </div>
   )
@@ -152,8 +201,10 @@ async function readHistory<T>(path: string, signal: AbortSignal) {
 }
 
 function App() {
+  const dark = usePrefersDark()
   const [minutes, setMinutes] = useState(3)
   const [view, setView] = useState('趋势')
+  const [showAllAlerts, setShowAllAlerts] = useState(false)
   const pending = useRef<AbortController | null>(null)
   const cache = useRef<{ path: string; loaded: number; items: Received<SampleRecord>[] } | null>(
     null
@@ -172,7 +223,7 @@ function App() {
   const refresh = useCallback(async () => {
     pending.current?.abort()
     if (!api) {
-      setError('未配置设备 ID，请设置 VITE_DEVICE_ID（如 web/.env.local）')
+      setError('尚未配置监控设备，请联系管理员完成绑定')
       setLoading(false)
       setRefreshing(false)
       return
@@ -283,54 +334,110 @@ function App() {
     ? (currentTemperature?.valueC ?? undefined)
     : latest?.lastValid?.valueC
   const chartData = useMemo(() => temperatureSeries(samples.map((item) => item.record)), [samples])
-
   const stats = useMemo(() => temperatureStats(samples.map((item) => item.record)), [samples])
+
   const eventNames: Record<string, string> = {
     temperature_low: '低温告警',
     temperature_high: '高温告警',
     temperature_recovered: '温度恢复正常',
-    storage_full: '日志存储空间已满',
-    storage_recovered: '日志存储空间已恢复'
+    storage_full: '设备存储已满',
+    storage_recovered: '设备存储已恢复'
   }
 
-  function jumpTo(key: string) {
-    document.getElementById(key)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const alarmMeta =
+    alarm === 'normal'
+      ? { label: '温度正常', tone: 'success', icon: <CheckCircleOutlined /> }
+      : alarm === 'high'
+        ? { label: '高温告警', tone: 'danger', icon: <ExclamationCircleOutlined /> }
+        : alarm === 'low'
+          ? { label: '低温告警', tone: 'info', icon: <InfoCircleOutlined /> }
+          : { label: '待判定', tone: 'neutral', icon: <ClockCircleOutlined /> }
+
+  const doorMeta =
+    record?.door === 'open'
+      ? { label: '已打开', tone: 'warning', icon: <UnlockOutlined /> }
+      : record?.door === 'closed'
+        ? { label: '已关闭', tone: 'neutral', icon: <LockOutlined /> }
+        : record
+          ? { label: '传感器异常', tone: 'danger', icon: <ExclamationCircleOutlined /> }
+          : { label: '—', tone: 'neutral', icon: <LockOutlined /> }
+
+  const storageMeta =
+    storage === 'ok'
+      ? { label: '运行正常', foot: '掉电保护已启用', tone: 'success', icon: <DatabaseOutlined /> }
+      : storage === 'full'
+        ? {
+            label: '空间已满',
+            foot: '等待云端确认释放',
+            tone: 'warning',
+            icon: <DatabaseOutlined />
+          }
+        : storage === 'error'
+          ? {
+              label: '读取异常',
+              foot: '请检查本地存储',
+              tone: 'danger',
+              icon: <DatabaseOutlined />
+            }
+          : { label: '—', foot: '暂无记录', tone: 'neutral', icon: <DatabaseOutlined /> }
+
+  const position = record?.position
+  const positionText = position ? formatCoordinate(position.lat, position.lon) : null
+
+  const visibleAlerts = showAllAlerts ? alerts : alerts.slice(0, 6)
+
+  const handleManualRefresh = () => {
+    cache.current = null
+    void refresh()
   }
 
   return (
     <ConfigProvider
       locale={zhCN}
       theme={{
+        algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
         token: {
-          colorPrimary: '#2563eb',
-          colorSuccess: '#124693',
-          colorWarning: '#d18a28',
-          colorError: '#cb5549',
+          colorPrimary: dark ? '#0a84ff' : '#007aff',
+          colorSuccess: dark ? '#30d158' : '#1f8a3b',
+          colorWarning: dark ? '#ff9f0a' : '#c46b00',
+          colorError: dark ? '#ff453a' : '#d93025',
           borderRadius: 12,
-          colorBgLayout: '#f4f5f7',
-          fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+          colorBgLayout: dark ? '#000000' : '#f2f2f7',
+          colorBgContainer: dark ? '#1c1c1e' : '#ffffff',
+          fontFamily
         },
         components: {
-          Layout: { bodyBg: '#f4f5f7', headerBg: '#f4f5f7' }
+          Layout: {
+            bodyBg: dark ? '#000000' : '#f2f2f7',
+            headerBg: 'transparent'
+          }
         }
       }}
     >
       <Layout className="app-shell">
         <Header className="topbar">
-          <div className="topbar-title">
-            <Text className="eyebrow">运输监控 / 设备总览</Text>
-            <Title level={4}>冷链运行中心</Title>
-          </div>
+          <span className="topbar-brand">冷链追踪</span>
           <ReportStatus latest={latest} failed={Boolean(error)} />
         </Header>
 
         <Content className="page-content">
           <div className="content-wrap" id="overview">
             <div className="page-heading">
-              <div>
-                <Text className="eyebrow">实时追踪</Text>
-                <Title level={2}>设备监控</Title>
-                <Text type="secondary">查看温控状态、运输记录与设备健康情况。</Text>
+              <div className="heading-main">
+                <Title level={1} className="page-title">
+                  设备监控
+                </Title>
+                {positionText && (
+                  <div className="location-meta tabular-nums">
+                    <EnvironmentOutlined aria-hidden="true" />
+                    <span>{positionText}</span>
+                    {position?.source === 'simulated' && (
+                      <Tag className="location-tag" variant="filled">
+                        模拟位置
+                      </Tag>
+                    )}
+                  </div>
+                )}
               </div>
               <Space className="heading-controls" wrap>
                 <Select
@@ -341,6 +448,7 @@ function App() {
                   onChange={(value) => {
                     setSamples([])
                     setAlerts([])
+                    setShowAllAlerts(false)
                     setLoading(true)
                     setSelectedBatch(value)
                   }}
@@ -354,12 +462,9 @@ function App() {
                   type="primary"
                   icon={<ReloadOutlined />}
                   loading={refreshing}
-                  onClick={() => {
-                    cache.current = null
-                    void refresh()
-                  }}
+                  onClick={handleManualRefresh}
                 >
-                  更新数据
+                  刷新
                 </Button>
               </Space>
             </div>
@@ -369,8 +474,14 @@ function App() {
                 className="notice"
                 type="warning"
                 showIcon
-                title="数据暂未更新"
-                description={`${error}。页面保留上次成功读取的记录。`}
+                aria-live="polite"
+                title="无法更新数据"
+                description={`${error}，当前显示上次读取的记录`}
+                action={
+                  <Button size="small" onClick={handleManualRefresh} loading={refreshing}>
+                    重试
+                  </Button>
+                }
               />
             )}
 
@@ -379,9 +490,22 @@ function App() {
                 className="notice"
                 type="warning"
                 showIcon
+                aria-live="polite"
                 icon={<WarningOutlined />}
-                title="设备日志空间已满"
-                description="未确认日志已保留。请检查网络与云端入库确认，积压期间可能缺少新样本。"
+                title="设备存储已满"
+                description="历史记录已保留，等待云端确认后释放空间。恢复前可能无法写入新数据"
+              />
+            )}
+
+            {storage === 'error' && (
+              <Alert
+                className="notice"
+                type="error"
+                showIcon
+                aria-live="polite"
+                icon={<ExclamationCircleOutlined />}
+                title="设备存储异常"
+                description="无法读取本地日志，请检查设备状态"
               />
             )}
 
@@ -390,23 +514,27 @@ function App() {
                 <Card className="metric-card" variant="borderless">
                   <div className="metric-heading">
                     <span>当前温度</span>
-                    <span className="metric-icon primary">
-                      <ThunderboltOutlined />
+                    <span className="metric-icon info" aria-hidden="true">
+                      <DashboardOutlined />
                     </span>
                   </div>
                   <Statistic
                     value={displayedTemperature ?? '暂无'}
-                    styles={{ content: { color: latestValid ? '#122440' : '#747a83' } }}
+                    styles={{
+                      content: {
+                        color: latestValid ? 'var(--text)' : 'var(--text-secondary)'
+                      }
+                    }}
                     formatter={(value) =>
                       typeof value === 'number' ? `${value.toFixed(1)} °C` : String(value)
                     }
                   />
                   <div className="metric-foot">
                     {latestValid
-                      ? '最新有效测温'
+                      ? `${formatClock(record?.atMs)} 读数`
                       : latest?.lastValid
-                        ? `最近有效 · ${formatTime(latest.lastValid.atMs)}`
-                        : '尚未取得有效测温'}
+                        ? `上次有效 ${formatClock(latest.lastValid.atMs)}`
+                        : '暂无有效读数'}
                   </div>
                 </Card>
               </Col>
@@ -414,21 +542,13 @@ function App() {
                 <Card className="metric-card" variant="borderless">
                   <div className="metric-heading">
                     <span>温控状态</span>
-                    <span className="metric-icon amber">
-                      <SafetyCertificateOutlined />
+                    <span className={`metric-icon ${alarmMeta.tone}`} aria-hidden="true">
+                      {alarmMeta.icon}
                     </span>
                   </div>
-                  <div className="metric-status">
-                    {alarm === 'normal'
-                      ? '范围正常'
-                      : alarm === 'low'
-                        ? '低温告警'
-                        : alarm === 'high'
-                          ? '高温告警'
-                          : '等待读数'}
-                  </div>
+                  <div className="metric-status">{alarmMeta.label}</div>
                   <div className="metric-foot">
-                    设定范围 {record ? `${record.lowC}–${record.highC} °C` : '—'}
+                    {record ? `目标 ${record.lowC}–${record.highC} °C` : '暂无阈值'}
                   </div>
                 </Card>
               </Col>
@@ -436,22 +556,13 @@ function App() {
                 <Card className="metric-card" variant="borderless">
                   <div className="metric-heading">
                     <span>门状态</span>
-                    <span className="metric-icon blue">
-                      <InboxOutlined />
+                    <span className={`metric-icon ${doorMeta.tone}`} aria-hidden="true">
+                      {doorMeta.icon}
                     </span>
                   </div>
-                  <div className="metric-status">
-                    {record?.door === 'open'
-                      ? '已打开'
-                      : record?.door === 'closed'
-                        ? '已关闭'
-                        : record
-                          ? '传感器异常'
-                          : '—'}
-                  </div>
+                  <div className="metric-status">{doorMeta.label}</div>
                   <div className="metric-foot">
-                    {record?.position?.source === 'simulated' ? '模拟位置 · ' : ''}
-                    {formatTime(record?.atMs)}
+                    {record ? `${formatClock(record.atMs)} 采样` : '暂无记录'}
                   </div>
                 </Card>
               </Col>
@@ -459,20 +570,40 @@ function App() {
                 <Card className="metric-card" variant="borderless">
                   <div className="metric-heading">
                     <span>设备存储</span>
-                    <span className="metric-icon rose">
-                      <InboxOutlined />
+                    <span className={`metric-icon ${storageMeta.tone}`} aria-hidden="true">
+                      {storageMeta.icon}
                     </span>
                   </div>
-                  <div className="metric-status">
-                    {storage === 'ok'
-                      ? '运行正常'
-                      : storage === 'full'
-                        ? '空间已满'
-                        : storage === 'error'
-                          ? '读取异常'
-                          : '—'}
+                  <div className="metric-status">{storageMeta.label}</div>
+                  <div className="metric-foot metric-foot-interactive">
+                    <span>{storageMeta.foot}</span>
+                    {record && (
+                      <Popover
+                        title="设备会话信息"
+                        trigger={['hover', 'click']}
+                        content={
+                          <div className="session-popover tabular-nums">
+                            <div>
+                              <span>启动标识</span>
+                              <code>{record.bootId}</code>
+                            </div>
+                            <div>
+                              <span>当前序号</span>
+                              <span>#{record.seq}</span>
+                            </div>
+                          </div>
+                        }
+                      >
+                        <button
+                          type="button"
+                          className="foot-info-btn"
+                          aria-label="查看设备会话信息"
+                        >
+                          <InfoCircleOutlined />
+                        </button>
+                      </Popover>
+                    )}
                   </div>
-                  <div className="metric-foot">设备启动 {record?.bootId.slice(0, 8) ?? '—'}</div>
                 </Card>
               </Col>
             </Row>
@@ -487,8 +618,8 @@ function App() {
                       title="温度分析"
                       subtitle={
                         windowEnd && !loading
-                          ? formatTime(windowEnd - minutes * 60000) + ' – ' + formatTime(windowEnd)
-                          : '按采样时间统计'
+                          ? `${formatTime(windowEnd - minutes * 60000)} – ${formatTime(windowEnd)}`
+                          : '按采样时间汇总'
                       }
                     />
                   }
@@ -508,20 +639,20 @@ function App() {
                 >
                   <div className="chart-switch">
                     <Segmented options={['趋势', '分布']} value={view} onChange={setView} />
-                    <span>
+                    <span className="tabular-nums">
                       有效 {stats.count} · 失败 {stats.failed}
                     </span>
                   </div>
                   {loading ? (
                     <div className="panel-loading">
-                      <Spin />
+                      <Spin aria-label="正在加载温度数据" />
                     </div>
                   ) : !stats.count ? (
                     <Empty
                       className="chart-empty"
                       image={Empty.PRESENTED_IMAGE_SIMPLE}
                       description={
-                        error ? '暂时无法读取采样' : '该时段没有有效温度，请尝试更长时段'
+                        error ? '暂时无法读取采样' : '暂无有效温度读数，可切换更长时间范围'
                       }
                     />
                   ) : (
@@ -532,8 +663,8 @@ function App() {
                             <span>{label}</span>
                             <strong>
                               {i === 3
-                                ? ((100 * stats.normal) / stats.count).toFixed(1) + '%'
-                                : [stats.min, stats.mean, stats.max][i]?.toFixed(1) + '°C'}
+                                ? `${((100 * stats.normal) / stats.count).toFixed(1)}%`
+                                : `${[stats.min, stats.mean, stats.max][i]?.toFixed(1)}°C`}
                             </strong>
                           </div>
                         ))}
@@ -543,7 +674,7 @@ function App() {
                           <Suspense
                             fallback={
                               <div className="panel-loading">
-                                <Spin />
+                                <Spin aria-label="正在加载图表" />
                               </div>
                             }
                           >
@@ -551,11 +682,12 @@ function App() {
                               data={chartData}
                               startMs={windowEnd - minutes * 60000}
                               endMs={windowEnd}
+                              dark={dark}
                             />
                           </Suspense>
                           <div className="chart-legend">
-                            <i />
-                            温度读数<span>缺测或重启处断线 · °C</span>
+                            <i aria-hidden="true" />
+                            温度读数<span>单位：°C（缺测或重启处断开）</span>
                           </div>
                         </>
                       ) : (
@@ -563,28 +695,29 @@ function App() {
                           {['低于下限', '合规', '高于上限'].map((name, i) => {
                             const count = [stats.low, stats.normal, stats.high][i]
                             const share = (count / stats.count) * 100
+                            const barColor = ['var(--info)', 'var(--success)', 'var(--danger)'][i]
                             return (
                               <div key={name}>
                                 <div className="band-label">
                                   <strong>{name}</strong>
-                                  <span>
+                                  <span className="tabular-nums">
                                     {count} 次 · {share.toFixed(1)}%
                                   </span>
                                 </div>
-                                <div className="band-track">
-                                  <div
-                                    style={{
-                                      width: share + '%',
-                                      background: ['#629cf6', '#2563eb', '#ea8726'][i]
-                                    }}
-                                  />
+                                <div
+                                  className="band-track"
+                                  role="progressbar"
+                                  aria-label={name}
+                                  aria-valuenow={Math.round(share)}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                >
+                                  <div style={{ width: `${share}%`, background: barColor }} />
                                 </div>
                               </div>
                             )
                           })}
-                          <p>
-                            按每次有效测温的上下限分类，含边界值。合规率按有效读数计算，不代表运输时长占比。
-                          </p>
+                          <p>按有效读数判定（含上下限）</p>
                         </div>
                       )}
                     </>
@@ -598,33 +731,46 @@ function App() {
                   variant="borderless"
                   title={<PanelTitle title="告警与事件" subtitle="近 6 小时" />}
                   extra={
-                    <Button type="link" size="small" onClick={() => jumpTo('alerts')}>
-                      查看
-                    </Button>
+                    alerts.length > 6 ? (
+                      <Button
+                        type="link"
+                        size="small"
+                        onClick={() => setShowAllAlerts((prev) => !prev)}
+                      >
+                        {showAllAlerts ? '收起' : `展开全部（${alerts.length}）`}
+                      </Button>
+                    ) : null
                   }
                 >
                   {loading && alerts.length === 0 ? (
                     <div className="panel-loading">
-                      <Spin />
+                      <Spin aria-label="正在加载告警" />
                     </div>
                   ) : alerts.length ? (
                     <Timeline
                       className="event-timeline"
-                      items={alerts.slice(0, 6).map(({ record: event }) => ({
-                        color: event.detail.kind.includes('recovered') ? 'blue' : 'red',
-                        children: (
-                          <div className="event-entry">
-                            <strong>{eventNames[event.detail.kind] ?? event.detail.kind}</strong>
-                            <Text type="secondary">{formatTime(event.atMs)}</Text>
-                          </div>
-                        )
-                      }))}
+                      items={visibleAlerts.map(({ record: event }) => {
+                        const kind = event.detail.kind
+                        const color = kind.includes('recovered')
+                          ? 'green'
+                          : kind === 'temperature_low'
+                            ? 'blue'
+                            : 'red'
+                        return {
+                          color,
+                          children: (
+                            <div className="event-entry">
+                              <strong>{eventNames[kind] ?? kind}</strong>
+                              <Text type="secondary" className="tabular-nums">
+                                {formatTime(event.atMs)}
+                              </Text>
+                            </div>
+                          )
+                        }
+                      })}
                     />
                   ) : (
-                    <Empty
-                      image={Empty.PRESENTED_IMAGE_SIMPLE}
-                      description="所选时段没有告警事件"
-                    />
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="近 6 小时无告警" />
                   )}
                 </Card>
               </Col>
@@ -634,58 +780,66 @@ function App() {
               id="samples"
               className="panel-card samples-card"
               variant="borderless"
-              title={<PanelTitle title="近期采样" subtitle={selectedBatch || '尚无运输批次'} />}
+              title={<PanelTitle title="近期采样" subtitle={selectedBatch || '暂无批次'} />}
               extra={
-                <Text type="secondary">
+                <Text type="secondary" className="samples-updated tabular-nums">
                   {updatedAt ? `更新于 ${formatTime(updatedAt)}` : '等待数据'}
                 </Text>
               }
             >
               {loading && samples.length === 0 ? (
                 <div className="panel-loading">
-                  <Spin />
+                  <Spin aria-label="正在加载采样记录" />
                 </div>
               ) : samples.length ? (
                 <div className="sample-table">
-                  <div className="sample-row sample-header">
+                  <div className="sample-row sample-header" aria-hidden="true">
                     <span>采样时间</span>
                     <span>温度</span>
                     <span>门状态</span>
                     <span>存储</span>
                     <span>序号</span>
                   </div>
-                  {samples.slice(0, 8).map(({ record: sample }) => (
-                    <div className="sample-row" key={`${sample.bootId}-${sample.seq}`}>
-                      <span>{formatTime(sample.atMs)}</span>
-                      <span
-                        className={sample.temperature.status === 'failed' ? 'sample-error' : ''}
-                      >
-                        {tempLabel(sample.temperature)}
-                      </span>
-                      <span>
-                        {sample.door === 'open'
-                          ? '已打开'
-                          : sample.door === 'closed'
-                            ? '已关闭'
-                            : '异常'}
-                      </span>
-                      <span>
-                        <Tag variant="filled" color={sample.storage === 'ok' ? 'blue' : 'orange'}>
-                          {sample.storage === 'ok'
-                            ? '正常'
-                            : sample.storage === 'full'
-                              ? '已满'
-                              : '异常'}
-                        </Tag>
-                      </span>
-                      <span className="sample-seq">{sample.seq}</span>
-                    </div>
-                  ))}
+                  {samples.slice(0, 8).map(({ record: sample }) => {
+                    const doorText =
+                      sample.door === 'open'
+                        ? '已打开'
+                        : sample.door === 'closed'
+                          ? '已关闭'
+                          : '异常'
+                    const storageTag =
+                      sample.storage === 'ok'
+                        ? { label: '正常', color: 'success' as const }
+                        : sample.storage === 'full'
+                          ? { label: '已满', color: 'warning' as const }
+                          : { label: '异常', color: 'error' as const }
+                    const tempAria =
+                      sample.temperature.status === 'not_due' ? '未到测温周期' : undefined
+                    return (
+                      <div className="sample-row" key={`${sample.bootId}-${sample.seq}`}>
+                        <span className="sample-time tabular-nums">{formatTime(sample.atMs)}</span>
+                        <span
+                          className={`sample-temp tabular-nums${sample.temperature.status === 'failed' ? ' sample-error' : sample.temperature.status === 'not_due' ? ' sample-muted' : ''}`}
+                          title={tempAria}
+                          aria-label={tempAria}
+                        >
+                          {tempLabel(sample.temperature)}
+                        </span>
+                        <span className="sample-door">{doorText}</span>
+                        <span className="sample-storage">
+                          <Tag variant="filled" color={storageTag.color}>
+                            {storageTag.label}
+                          </Tag>
+                        </span>
+                        <span className="sample-seq tabular-nums">#{sample.seq}</span>
+                      </div>
+                    )
+                  })}
                 </div>
               ) : (
                 <Empty
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={error ? '暂时无法读取采样' : `近 ${minutes} 分钟没有采样记录`}
+                  description={error ? '暂时无法读取采样' : `近 ${minutes} 分钟暂无采样`}
                 />
               )}
             </Card>

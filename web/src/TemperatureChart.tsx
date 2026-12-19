@@ -21,22 +21,26 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-
 function TimeTick({
   x = 0,
   y = 0,
-  payload
+  payload,
+  dark
 }: {
   x?: number
   y?: number
   payload?: { value: number }
+  dark: boolean
 }) {
   if (!payload) return null
   const time = timeFormat.format(payload.value)
   const date = dateFormat.format(payload.value)
+  const primary = dark ? '#b8bec9' : '#4a5360'
+  const secondary = dark ? '#8d95a3' : '#5f6875'
   return (
-    <text x={x} y={y} textAnchor="middle" fontSize={10} fill="#526785">
-      <tspan x={x} dy={10}>
+    <text x={x} y={y} textAnchor="middle" fontSize={11} fill={primary}>
+      <tspan x={x} dy={12}>
         {time}
       </tspan>
       {time && (
-        <tspan x={x} dy={14} fill="#7586a1">
+        <tspan x={x} dy={15} fill={secondary}>
           {date}
         </tspan>
       )}
@@ -47,11 +51,13 @@ function TimeTick({
 export default function TemperatureChart({
   data,
   startMs,
-  endMs
+  endMs,
+  dark = false
 }: {
   data: Point[]
   startMs: number
   endMs: number
+  dark?: boolean
 }) {
   // 按 0.1 度整数计算刻度，避免四舍五入后相邻标签重复。
   const tenths = data.flatMap(({ valueC }) => (valueC == null ? [] : [Math.round(valueC * 10)]))
@@ -61,11 +67,23 @@ export default function TemperatureChart({
   const start = Math.floor((min + max) / 2) - 2 * step
   const ticks = Array.from({ length: 5 }, (_, i) => (start + i * step) / 10)
 
+  const lineColor = dark ? '#0a84ff' : '#007aff'
+  const gridColor = dark ? '#38383a' : '#e5e5ea'
+  const tickColor = dark ? '#a1a9b5' : '#596372'
+  const tooltipBg = dark ? '#2c2c2e' : '#ffffff'
+  const tooltipBorder = dark ? '#48484a' : '#d1d1d6'
+  const tooltipText = dark ? '#f5f5f7' : '#1c1c1e'
+  const dotStroke = dark ? '#1c1c1e' : '#ffffff'
+
+  const summary = tenths.length
+    ? `温度趋势图，共 ${tenths.length} 个有效读数，范围 ${(min / 10).toFixed(1)} 至 ${(max / 10).toFixed(1)} 摄氏度`
+    : '温度趋势图，暂无有效读数'
+
   return (
-    <div className="chart-frame">
+    <div className="chart-frame" role="img" aria-label={summary}>
       <ResponsiveContainer width="100%" height={286}>
-        <LineChart data={data} margin={{ top: 10, right: 28, bottom: 2, left: 0 }}>
-          <CartesianGrid vertical={false} stroke="#eceef2" />
+        <LineChart data={data} margin={{ top: 10, right: 20, bottom: 4, left: 4 }}>
+          <CartesianGrid vertical={false} stroke={gridColor} />
           <XAxis
             dataKey="atMs"
             type="number"
@@ -75,10 +93,10 @@ export default function TemperatureChart({
             interval="preserveStartEnd"
             tickLine={false}
             axisLine={false}
-            height={42}
-            minTickGap={18}
+            height={46}
+            minTickGap={24}
             tickFormatter={(value: number) => timeFormat.format(value)}
-            tick={<TimeTick />}
+            tick={<TimeTick dark={dark} />}
           />
           <YAxis
             domain={[ticks[0], ticks[4]]}
@@ -86,20 +104,24 @@ export default function TemperatureChart({
             tickFormatter={(value: number) => value.toFixed(1)}
             tickLine={false}
             axisLine={false}
-            tick={{ fill: '#878d97', fontSize: 10 }}
-            unit="°"
-            width={54}
+            tick={{ fill: tickColor, fontSize: 11 }}
+            unit="°C"
+            width={56}
           />
           <Tooltip
             labelFormatter={(value) =>
               dateFormat.format(Number(value)) + ' ' + timeFormat.format(Number(value))
             }
             contentStyle={{
-              border: '1px solid #e6e9ed',
+              backgroundColor: tooltipBg,
+              border: `1px solid ${tooltipBorder}`,
               borderRadius: 10,
-              boxShadow: '0 6px 20px #13233c14',
-              fontSize: 11
+              color: tooltipText,
+              boxShadow: dark ? '0 8px 24px rgb(0 0 0 / 45%)' : '0 6px 20px rgb(0 0 0 / 8%)',
+              fontSize: 12
             }}
+            labelStyle={{ color: tickColor, marginBottom: 4 }}
+            itemStyle={{ color: tooltipText }}
             formatter={(value) => [`${Number(value).toFixed(1)} °C`, '温度']}
           />
           <Line
@@ -107,10 +129,10 @@ export default function TemperatureChart({
             isAnimationActive={false}
             dataKey="valueC"
             name="温度"
-            stroke="#2563eb"
-            strokeWidth={2.5}
-            dot={{ r: 1.6, strokeWidth: 0, fill: '#2563eb' }}
-            activeDot={{ r: 4, fill: '#2563eb', stroke: '#fff', strokeWidth: 2 }}
+            stroke={lineColor}
+            strokeWidth={2.25}
+            dot={{ r: 1.8, strokeWidth: 0, fill: lineColor }}
+            activeDot={{ r: 4.5, fill: lineColor, stroke: dotStroke, strokeWidth: 2 }}
           />
         </LineChart>
       </ResponsiveContainer>
