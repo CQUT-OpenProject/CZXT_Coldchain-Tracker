@@ -84,21 +84,32 @@ export type EventRecord = z.infer<typeof event>
 export type Temperature = SampleRecord['temperature']
 export type Received<T> = { record: T; receivedAtMs: number; source: 'iotda' }
 
+export class ApiError extends Error {}
+
 async function request<T>(path: string, schema: z.ZodType<T>, signal: AbortSignal, body?: string) {
   const response = await fetch(api + path, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
     cache: 'no-store',
     ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body } : {})
   })
-  const json: unknown = await response.json().catch(() => undefined)
   if (!response.ok) {
+    const json: unknown = await response.json().catch((cause: unknown) => {
+      if (cause instanceof SyntaxError) return undefined
+      throw cause
+    })
     const error = z.object({ error: z.object({ message: z.string() }) }).safeParse(json)
-    throw new Error(
+    throw new ApiError(
       error.success ? error.data.error.message : '服务请求失败 (' + response.status + ')'
     )
   }
+  let json: unknown
+  try {
+    json = await response.json()
+  } catch (cause) {
+    throw new ApiError('服务器数据格式异常，请刷新', { cause })
+  }
   const data = schema.safeParse(json)
-  if (!data.success) throw new Error('服务器数据格式异常，请刷新')
+  if (!data.success) throw new ApiError('服务器数据格式异常，请刷新', { cause: data.error })
   return data.data
 }
 async function pages<T>(path: string, item: z.ZodType<T>, signal: AbortSignal) {

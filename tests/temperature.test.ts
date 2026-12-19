@@ -6,7 +6,7 @@ const sample = (atMs: number, valueC: number, bootId = 'a') => ({
   bootId,
   lowC: 2,
   highC: 8,
-  temperature: { status: 'valid', valueC }
+  temperature: { status: 'valid' as const, valueC }
 })
 
 test('按真实时间升序绘图，跨缺测和重启断线，不修改列表顺序', () => {
@@ -18,7 +18,7 @@ test('按真实时间升序绘图，跨缺测和重启断线，不修改列表�
 test('按每条记录的阈值统计，边界计为合规，未到采样时刻不算失败', () => {
   const rows = [1, 2, 8, 9].map((v, i) => sample(i * 3000, v))
   rows.push({ ...sample(12000, 9), highC: 10 })
-  const missing = (status: string) => ({
+  const missing = (status: 'failed' | 'not_due') => ({
     ...sample(15000, 0),
     temperature: { status, valueC: null }
   })

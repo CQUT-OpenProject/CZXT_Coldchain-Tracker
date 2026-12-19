@@ -39,11 +39,9 @@ function TimeTick({
       <tspan x={x} dy={12}>
         {time}
       </tspan>
-      {time && (
-        <tspan x={x} dy={15} fill={secondary}>
-          {date}
-        </tspan>
-      )}
+      <tspan x={x} dy={15} fill={secondary}>
+        {date}
+      </tspan>
     </text>
   )
 }
@@ -99,7 +97,6 @@ export default function TemperatureChart({
             axisLine={false}
             height={46}
             minTickGap={24}
-            tickFormatter={(value: number) => timeFormat.format(value)}
             tick={<TimeTick dark={dark} />}
           />
           <YAxis
