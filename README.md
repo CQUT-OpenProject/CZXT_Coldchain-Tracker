@@ -1,6 +1,6 @@
 # Coldchain Tracker
 
-医药冷链运输温控追溯系统：使用 BearPi-Pico H3863 采集温度、门磁（光耦）与模拟位置，经华为云 IoTDA 转发至 Cloudflare Workers（Hono + D1），由同域 Web 页面与 Android WebView 共同展示批次曲线、告警与存储状态。
+医药冷链运输温控追溯系统：使用 BearPi-Pico H3863 采集温度与门磁（光耦），经华为云 IoTDA 转发至 Cloudflare Workers（Hono + D1），由同域 Web 页面与 Android WebView 共同展示批次曲线、告警与存储状态。
 
 ## 架构概览
 

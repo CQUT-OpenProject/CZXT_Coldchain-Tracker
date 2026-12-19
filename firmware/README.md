@@ -76,10 +76,10 @@ vp run probe:firmware
 容器内编译命令为 `python3 build.py ws63-liteos-app -j6`。当前固件启动一个 LiteOS 采集任务，每 20 ms 检查单调时钟，每秒生成一个时隙。使用串口 115200 8N1 观察启动和至少 31 秒的输出。正常情况下应看到以下内容。
 
 - 启动后应看到 `sensor_gpio=ready dht11=12 opto=11`。如果出现 `task creation failed` 或 `sensor_gpio=init_error`，检查任务创建、引脚模式及板级连接。
-- `seq` 从 0 递增，`elapsed_ms` 是从任务初始化起算的毫秒数（串口仅展示低 32 位）。每 3 秒应出现一次 `temp=valid value10=...`；失败时显示 `temp=failed`，其他时隙为 `temp=not_due`。`value10` 的单位是 0.1 ℃。核对 `opto` 原始电平与去抖后的 `door` 状态，`simulated_e6` 仍为模拟经纬度，单位为百万分之一度。
+- `seq` 从 0 递增，`elapsed_ms` 是从任务初始化起算的毫秒数（串口仅展示低 32 位）。每 3 秒应出现一次 `temp=valid value10=...`；失败时显示 `temp=failed`，其他时隙为 `temp=not_due`。`value10` 的单位是 0.1 ℃。核对 `opto` 原始电平与去抖后的 `door` 状态。
 - 第 30 秒应出现 `period=0 slots=30 attempts=10`。统计值只代表调度和读取回调次数。缺失时隙不补造，任何缺测都不触发温度告警。
 
-保存至少一个完整周期的串口文本（从 30 的整数倍序号到对应统计行，中途接入时建议录制 65 秒）后，可运行 `vp exec node tests/firmware/bench.mjs build/bench.log`（按实际路径替换文件名）。脚本逐行检查序号、时隙、缺测状态、门状态、模拟位置和统计值，并报告相对每秒起点的最大延迟。
+保存至少一个完整周期的串口文本（从 30 的整数倍序号到对应统计行，中途接入时建议录制 65 秒）后，可运行 `vp exec node tests/firmware/bench.mjs build/bench.log`（按实际路径替换文件名）。脚本逐行检查序号、时隙、缺测状态、门状态和统计值，并报告相对每秒起点的最大延迟。
 
 主机单元测试使用合成传感器帧；真机固件使用 GPIO12 和 GPIO11。读取任务在 DHT11 测温时同步执行约 18 ms 启动信号与单总线读取，温度解码失败会保留为无效读数。光耦 `open_level` 极性需按实际模块接线与现场观测确认。
 

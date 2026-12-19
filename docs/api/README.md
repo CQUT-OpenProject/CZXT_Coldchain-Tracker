@@ -43,7 +43,7 @@ GET /api/v1/devices/demo-01/samples?batchId=trip-01&fromMs=1797465600000&toMs=17
 
 - deviceId、batchId、bootId、volumeId 分别标识设备、运输批次、启动和日志卷。标识使用 1–128 个 ASCII 字母、数字、下划线或连字符。每次启动产生新 bootId，卷标识不得复用。
 - atMs 为采样或事件发生时刻。所有绝对时间均为 UTC Unix 毫秒，null 表示无可信时刻。设备未校时时 atMs 必须为 null，仍记录启动以来的单调毫秒 uptimeMs。时间和序号均为非负安全整数。
-- 采样键为 (deviceId, batchId, bootId, seq)。seq 每秒递增，保留缺失时隙的序号间隔。door 为 open、closed 或 error。position 按路线生成，lat、lon 为十进制度，source 固定为 simulated，展示时标注“模拟位置”。
+- 采样键为 (deviceId, batchId, bootId, seq)。seq 每秒递增，保留缺失时隙的序号间隔。door 为 open、closed 或 error。
 - temperature.status 为 valid 时 valueC 是实测摄氏度。未到测温时间为 not_due，读取失败为 failed，两者的 valueC 均为 null。每 3 秒独立测温，每 10 秒落盘、30 秒上报，写入、上报和即时事件均不重置测温周期。
 - 每条采样记录当时的 lowC 和 highC，要求 lowC < highC。alarm 初始为 unknown，仅由新有效读数更新。低于下限为 low，高于上限为 high，含两端点的区间内为 normal。开门和测温失败均不改变上次判定。storage 为 ok、full 或 error。
 - 事件键为 (deviceId, bootId, eventSeq)，eventSeq 在一次启动内独立递增。状态变化立即上报，持续同一状态不重复触发。断线补传和周期包中的同一事件沿用原键与发生时间。
