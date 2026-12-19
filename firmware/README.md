@@ -159,16 +159,16 @@ COLDCHAIN_MQTT=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 - [IoTDA 配置](../iotda/README.md)使用北京四的 MQTT 设备接入域名、设备 ID 和设备密钥。先在 D1 登记设备和 `board-diagnostics` 批次。避免同时运行本机 MQTT 客户端。当前 API 公开，诊断数据包含实测温度和光耦状态，位置为模拟值。
 - 配网前核实主机 UTC。脚本生成随机启动标识并按 UTC 小时派生 MQTT 密码，通过串口先发送 CCI1 配置，再进行 CCW1 配网。串口未加密，需要可信物理连接。设备长期密钥不下发，派生密码也不能公开。设备只在 RAM 保存本次配置。重启或跨小时重连被拒时，复位并重新配网。
 - 板端以串口接收时间锚定单调时钟，使用系统时间校验证书有效期。TLS 连接校验主机名和 GlobalSign Root R3 信任链。固定 SDK 的 WS63 硬件适配层默认取消 ECDHE-RSA，MQTT 构建只在容器内移除这条禁用指令并开启证书时间检查，限定 P-256 与 AES-GCM，检查最终 ELF 中包含目标套件。根证书来自系统信任库，更新前核对[签发方证书](https://support.globalsign.com/ca-certificates/root-certificates/globalsign-root-certificates)及实际接入域名的证书链。
-- MQTT 独立任务按 QoS 1 发布采样，每 30 条一组。即时事件单独发送。校时前的存储事件保留空时间，可按启动标识在 D1 核对。诊断配置将本次启动标识同时用作临时卷标识，不对应 Flash 中的历史批次。60 条采样和 8 条事件的 RAM 队列满时报告丢弃，尚无持久化补传或整卷确认。
+- MQTT 独立任务按 QoS 1 发布采样，每 30 条一组。即时事件单独发送。校时前的存储事件保留空时间，可按启动标识在 D1 核对。未启用 `COLDCHAIN_DURABLE=1` 的诊断配置将本次启动标识同时用作临时卷标识，不对应 Flash 中的历史批次；60 条采样和 8 条事件的 RAM 队列满时报告丢弃，无持久化补传或整卷确认。
 - 将配网脚本输出保存为 `provision.log`，配网完成后只收集以 Coldchain 开头的串口状态行至同目录 `mqtt.log`，至少保留连续 90 秒。使用 `vp exec node tests/firmware/bench.mjs 路径/mqtt.log` 核对时隙，再使用 `vp exec node tests/firmware/mqtt.mjs 路径` 对比当前启动的整组记录与 HTTPS 查询结果。云端可能存在积压，PUBACK 不代表入库成功。
 
 ## 真实传感器 GPIO 接线与检查
 
-已按用户接线使用 BearPi-Pico H3863 的 GPIO12 读取 DHT11 DATA、GPIO11 读取槽型光耦模块 OUT。驱动将两脚设为 GPIO 模式，DHT11 采用单总线时序读取，光耦输入每轮采样任务轮询并经 30 ms 去抖。启动日志会输出原始 `opto` 电平和当前门状态。
+已按实际接线使用 BearPi-Pico H3863 的 GPIO12 读取 DHT11 DATA、GPIO11 读取槽型光耦模块 OUT。驱动将两脚设为 GPIO 模式，DHT11 采用锁中断单总线时序读取，光耦输入每轮采样任务轮询并经 30 ms 去抖。启动日志会输出 `sensor_gpio=ready dht11=12 opto=11 open_level=0`。
 
-当前门状态暂按低电平表示开门（`open_level=0`）解释。遮挡、放开槽口后检查 `opto=0/1` 与 `door=open/closed` 的对应关系；如果与实际门状态相反，调整配置后再烧录。DHT11 模块需与开发板共地，DATA 上拉至 3.3 V；裸传感器应确认外接上拉，GPIO 输入不得承受 5 V。温度读数只接受校验和及现有 0–50 ℃解码规则均通过的数据。
+门状态配置为低电平表示开门（`open_level=0`），已与实物光耦状态及网页显示核对一致。DHT11 模块需与开发板共地，DATA 上拉至 3.3 V；裸传感器应确认外接上拉，GPIO 输入不得承受 5 V。温度读数只接受校验和及现有 0–50 ℃解码规则均通过的数据。
 
-连接后先只构建并检查串口输出，不要启用 `COLDCHAIN_INIT_BLANK` 或 `COLDCHAIN_LOG_BATCHES`。确认 `sensor_gpio=ready`、`temp=valid`、遮挡状态和门状态吻合后，再进行云端数据核对。上板前仍需检查具体模块电源与 OUT 电压；板端观测是传感器接入和极性的最终验证。
+常规联调仅需构建并检查串口输出，不要启用 `COLDCHAIN_INIT_BLANK` 或 `COLDCHAIN_LOG_BATCHES`。确认 `sensor_gpio=ready` 与 `temp=valid` 正常后再进行云端数据核对。
 
 ## 接入真实外设前
 
@@ -176,10 +176,10 @@ COLDCHAIN_MQTT=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 - 每块板都要核对目标分区、烧录范围和应用占用。日志只考虑 0x30，禁止占用升级区 0x21。默认构建不请求初始化。固定 SDK 的 middleware/chips/ws63/littlefs/littlefs_adapt.c 在挂载失败时调用 lfs_format，不可直接启用。挂载失败时保留原分区。
 - 真机再验证串口、时序、GPIO、Flash 同步和重启读回。云端接入时再确定物模型和有效载荷上限，核实转发、去重、缺片补传与整卷确认。
 
-## 持久化上报试验
+## 持久化上报与整卷确认
 
 使用 `COLDCHAIN_MQTT=1 COLDCHAIN_DURABLE=1 vp run build:firmware`。此模式与 COLDCHAIN_LOG_BATCHES 和 COLDCHAIN_INIT_BLANK 互斥。使用现有 board-diagnostics 批次。先核实 [下行管理](../iotda/README.md#下行管理) 配置。没有回执时四个槽位不会循环复用。
 
 - 启动只挂载已初始化且 bench.ndjson 校验通过的用户分区。首轮写入会逐槽替换 batch1.ndjson 至 batch4.ndjson 诊断缓存。需要留存旧诊断数据时先备份。原始 bench.ndjson 不变。禁止同时运行旧诊断轮转。
 - 每 30 个时隙封卷。仅 journal=sealed 表示写入和回读校验成功。write_ms 包含同步落盘及回读。journal=send 表示尝试发送，journal=retired 表示确认后回收。journal=dropped 表示 RAM 队列已满，必须计入缺失率。没有有效校时时 atMs 为 null。
-- 四个完整卷最多保存 120 个样本，另有 60 项易失队列。未封卷样本和独立存储告警仍可能在断电时丢失。当前二进制文件依赖相同结构布局和编码版本，升级前应先确认待发送卷全部入库。写满后暂停落盘，恢复确认后继续写入。挂载或校验失败不格式化。
+- 四个完整卷最多保存 120 个样本，另有 60 项易失队列。未封卷样本和独立存储告警仍可能在断电时丢失。当前二进制文件依赖相同结构布局和编码版本，升级前应先确认待发送卷全部入库。写满后暂停落盘，仅在至少释放 2 个空闲槽或待写队列排空后再切回正常状态，避免积压回填引起告警抖动。挂载或校验失败不格式化。
