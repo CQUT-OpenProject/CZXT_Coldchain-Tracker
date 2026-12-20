@@ -186,7 +186,7 @@ size_t mqtt_subscribe(uint8_t *dst, size_t cap, const char *device)
     return finish(dst, n, 0x82);
 }
 
-// 系统主题允许纯文本或扁平的 IoTDA 字符串信封，不接受嵌套、转义或重复 content。
+// 系统主题允许纯文本或扁平的 IoTDA 信封，不接受嵌套、转义或重复 content。
 static void space(const char **p, const char *end)
 {
     while (*p < end && **p && strchr(" \t\r\n", **p))
@@ -231,15 +231,25 @@ static const char *content(const uint8_t *body, size_t *size, const char *device
     while (p < end) {
         const char *key, *text;
         size_t k, n;
-        if (!quoted(&p, end, &key, &k) || p == end || *p++ != ':' || !quoted(&p, end, &text, &n) ||
-            p == end)
+        if (!quoted(&p, end, &key, &k) || p == end || *p++ != ':')
             return NULL;
-        if (k == 7 && !memcmp(key, "content", 7)) {
-            if (value)
+        space(&p, end);
+        // IoTDA 未指定消息名时下发 "name":null，content 仍必须是唯一字符串。
+        if (k == 4 && !memcmp(key, "name", 4) && end - p >= 4 && !memcmp(p, "null", 4)) {
+            p += 4;
+            space(&p, end);
+        } else {
+            if (!quoted(&p, end, &text, &n))
                 return NULL;
-            value = text;
-            *size = n;
+            if (k == 7 && !memcmp(key, "content", 7)) {
+                if (value)
+                    return NULL;
+                value = text;
+                *size = n;
+            }
         }
+        if (p == end)
+            return NULL;
         if (*p == '}') {
             ++p;
             space(&p, end);

@@ -169,8 +169,16 @@ int main(void)
     assert(!mqtt_receipt(downlink, topic + 67, v.device, receipt));
     downlink[topic] ^= 1;
     assert(!mqtt_receipt(downlink, topic + 68, v.device, receipt));
+    int wrapped = snprintf((char *)downlink + topic, sizeof(data) - start - 2 - topic,
+                           "{\"name\":null,\"id\":\"test\",\"content\":\"%s\"}", receipt);
+    assert(wrapped > 0 && mqtt_receipt(downlink, topic + wrapped, v.device, receipt));
+    assert(!mqtt_receipt(downlink, topic + wrapped - 1, v.device, receipt));
+    wrapped = snprintf((char *)downlink + topic, sizeof(data) - start - 2 - topic,
+                       "{\"content\":\"%s\",\"content\":null}", receipt);
+    assert(!mqtt_receipt(downlink, topic + wrapped, v.device, receipt));
     const char msg[] =
-        "{\"content\":\"B1:0123456789abcdef:0:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1797465630000:A:\"}";
+        "{\"name\":null,\"id\":\"test\","
+        "\"content\":\"B1:0123456789abcdef:0:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1797465630000:A:\"}";
     memcpy(downlink + topic, msg, sizeof(msg) - 1);
     size_t length = topic + sizeof(msg) - 1;
     Trip idle = {0};
