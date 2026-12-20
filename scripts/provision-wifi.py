@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 import select
-import stat
+from contextlib import contextmanager
 import sys
 import termios
 import time
@@ -14,11 +14,16 @@ import tty
 import zlib
 
 
+def settings_lines(path):
+    with path.open("rb") as stream:
+        if os.fstat(stream.fileno()).st_mode & 0o077:
+            raise SystemExit("Restrict firmware/config/.env permissions to 600")
+        return stream.read().splitlines()
+
+
 def load_frame(path):
-    if stat.S_IMODE(path.stat().st_mode) & 0o077:
-        raise SystemExit("Restrict firmware/config/.env permissions to 600")
     values = {}
-    for line in path.read_bytes().splitlines():
+    for line in settings_lines(path):
         key, sep, value = line.partition(b"=")
         if key not in (b"WIFI_SSID", b"WIFI_PASSWORD"):
             continue
@@ -34,10 +39,8 @@ def load_frame(path):
 
 
 def cloud_frame(path, persist=False):
-    if path.stat().st_mode & 0o077:
-        raise SystemExit("Restrict firmware/config/.env permissions to 600")
     config = {}
-    for line in path.read_bytes().splitlines():
+    for line in settings_lines(path):
         name, _, value = line.partition(b"=")
         if name.startswith(b"IOTDA_"):
             if name in config or not value:
@@ -133,12 +136,8 @@ def provision(fd, frame, cloud=None, persist=False):
     raise SystemExit("No DHCP lease" if sent else "No ready response, settings not sent")
 
 
-def main():
-    path = Path(__file__).resolve().parents[1] / "firmware/config/.env"
-    frame = load_frame(path)
-    port = os.environ.get("WS63_PORT", "")
-    if not port.startswith(("/dev/cu.", "/dev/ttyUSB", "/dev/ttyACM")):
-        raise SystemExit("Set WS63_PORT to the connected serial device")
+@contextmanager
+def serial_port(port):
     fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
         old = termios.tcgetattr(fd)
@@ -147,15 +146,25 @@ def main():
             attr = termios.tcgetattr(fd)
             attr[4] = attr[5] = termios.B115200
             termios.tcsetattr(fd, termios.TCSAFLUSH, attr)
-            cloud = path if os.environ.get("COLDCHAIN_MQTT") == "1" else None
-            persist = os.environ.get("COLDCHAIN_PERSIST") == "1"
-            if persist and not cloud:
-                raise SystemExit("Persistent profile requires COLDCHAIN_MQTT=1")
-            provision(fd, frame, cloud, persist)
+            yield fd
         finally:
             termios.tcsetattr(fd, termios.TCSANOW, old)
     finally:
         os.close(fd)
+
+
+def main():
+    path = Path(__file__).resolve().parents[1] / "firmware/config/.env"
+    frame = load_frame(path)
+    port = os.environ.get("WS63_PORT", "")
+    if not port.startswith(("/dev/cu.", "/dev/ttyUSB", "/dev/ttyACM")):
+        raise SystemExit("Set WS63_PORT to the connected serial device")
+    cloud = path if os.environ.get("COLDCHAIN_MQTT") == "1" else None
+    persist = os.environ.get("COLDCHAIN_PERSIST") == "1"
+    if persist and not cloud:
+        raise SystemExit("Persistent profile requires COLDCHAIN_MQTT=1")
+    with serial_port(port) as fd:
+        provision(fd, frame, cloud, persist)
 
 
 if __name__ == "__main__":
