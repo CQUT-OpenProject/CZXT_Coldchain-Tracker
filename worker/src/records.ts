@@ -21,9 +21,10 @@ function object(value: unknown): Record<string, unknown> {
   return value
 }
 
-function choice(value: unknown, options: string[], field: string) {
-  requireField(typeof value === 'string' && options.includes(value), field)
-  return value
+function choice<const T extends string>(value: unknown, options: T[], field: string): T {
+  const match = options.find((option) => option === value)
+  requireField(match !== undefined, field)
+  return match
 }
 
 function finite(value: unknown, field: string) {
@@ -75,7 +76,11 @@ export function parseRecord(value: unknown) {
   requireField(Object.keys(raw).length === 13 && uint(seq), 'seq')
   const temp = object(raw.temperature)
   const status = choice(temp.status, ['valid', 'failed', 'not_due'], 'temperature.status')
-  const valueC = status === 'valid' ? finite(temp.valueC, 'temperature.valueC') : null
+  const temperature =
+    status === 'valid'
+      ? ({ status, valueC: finite(temp.valueC, 'temperature.valueC') } as const)
+      : ({ status, valueC: null } as const)
+  const { valueC } = temperature
   requireField(Object.keys(temp).length === 2 && temp.valueC === valueC, 'temperature')
   const { lowC, highC } = thresholds(raw)
   const alarm = choice(raw.alarm, ['unknown', 'low', 'normal', 'high'], 'alarm')
@@ -84,7 +89,7 @@ export function parseRecord(value: unknown) {
   return {
     ...common,
     seq,
-    temperature: { status, valueC },
+    temperature,
     door: choice(raw.door, ['open', 'closed', 'error'], 'door'),
     lowC,
     highC,
@@ -96,28 +101,36 @@ export function parseRecord(value: unknown) {
 type SampleRecord = Extract<ReturnType<typeof parseRecord>, { seq: number }>
 
 function packetChunks(samples: SampleRecord[]) {
-  const chunks: SampleRecord[][] = []
+  const chunks: {
+    samples: SampleRecord[]
+    firstAt: number | null
+    lastAt: number | null
+    lastValidSeq: number | null
+  }[] = []
+  let lastValidSeq: number | null = null
   let chunk: SampleRecord[] = []
   let minAt = Number.POSITIVE_INFINITY
   let maxAt = Number.NEGATIVE_INFINITY
   const flush = () => {
     if (!chunk.length) return
-    chunks.push(chunk)
+    chunks.push({
+      samples: chunk,
+      firstAt: Number.isFinite(minAt) ? minAt : null,
+      lastAt: Number.isFinite(maxAt) ? maxAt : null,
+      lastValidSeq
+    })
+    lastValidSeq = null
     chunk = []
     minAt = Number.POSITIVE_INFINITY
     maxAt = Number.NEGATIVE_INFINITY
   }
   for (const sample of samples) {
     const atMs = sample.atMs
-    if (
-      chunk.length &&
-      atMs !== null &&
-      maxAt !== Number.NEGATIVE_INFINITY &&
-      Math.max(maxAt, atMs) - Math.min(minAt, atMs) >= 30_000
-    )
-      flush()
+    if (atMs !== null && Math.max(maxAt, atMs) - Math.min(minAt, atMs) >= 30_000) flush()
     if (chunk.length === 30) flush()
     chunk.push(sample)
+    // 同一包已按序号升序排列。
+    if (sample.temperature.status === 'valid') lastValidSeq = sample.seq
     if (atMs !== null) {
       minAt = Math.min(minAt, atMs)
       maxAt = Math.max(maxAt, atMs)
@@ -131,34 +144,21 @@ function packetChunks(samples: SampleRecord[]) {
 export async function storeRecords(
   db: D1Database,
   deviceId: string,
-  records: unknown[],
+  records: ReturnType<typeof parseRecord>[],
   receivedAtMs: number
 ) {
-  requireField(identifier(deviceId) && uint(receivedAtMs) && records.length > 0, 'delivery')
-  const parsed = records.map(parseRecord)
-  for (const record of parsed) requireField(record.deviceId === deviceId, 'deviceId')
-
-  const packets = new Map<
-    string,
-    {
-      batchId: string
-      bootId: string
-      volumeId: string
-      samples: Extract<ReturnType<typeof parseRecord>, { seq: number }>[]
+  const packets = new Map<string, SampleRecord[]>()
+  const events = []
+  for (const record of records) {
+    requireField(record.deviceId === deviceId, 'deviceId')
+    if ('eventSeq' in record) {
+      events.push(record)
+      continue
     }
-  >()
-  const events = parsed.filter((record) => 'eventSeq' in record)
-  for (const record of parsed) {
-    if ('eventSeq' in record) continue
     const key = JSON.stringify([record.batchId, record.bootId, record.volumeId])
-    const packet = packets.get(key) ?? {
-      batchId: record.batchId,
-      bootId: record.bootId,
-      volumeId: record.volumeId,
-      samples: []
-    }
-    packet.samples.push(record)
-    packets.set(key, packet)
+    const packet = packets.get(key)
+    if (packet) packet.push(record)
+    else packets.set(key, [record])
   }
 
   // 一包只占一行。相同内容重试保持首次接收时间；同键异文使整次投递回滚。
@@ -174,38 +174,25 @@ export async function storeRecords(
     ON CONFLICT DO UPDATE SET payload=NULL WHERE records.payload <> excluded.payload`)
   const statements = []
   for (const packet of packets.values()) {
-    packet.samples.sort((left, right) => left.seq - right.seq)
-    requireField(packet.samples.length >= 1, 'packet.count')
+    packet.sort((left, right) => left.seq - right.seq)
     requireField(
-      packet.samples.every(
-        (sample, index) => index === 0 || sample.seq > packet.samples[index - 1].seq
-      ),
+      packet.every((sample, i) => i === 0 || sample.seq !== packet[i - 1].seq),
       'packet.sequence'
     )
-    for (const samples of packetChunks(packet.samples)) {
-      const times = samples
-        .map((sample) => sample.atMs)
-        .filter((time): time is number => time !== null)
-      let lastValidSeq: number | null = null
-      for (const sample of samples) {
-        if (
-          sample.temperature.status === 'valid' &&
-          (lastValidSeq === null || sample.seq > lastValidSeq)
-        )
-          lastValidSeq = sample.seq
-      }
+    const { batchId, bootId, volumeId } = packet[0]
+    for (const { samples, firstAt, lastAt, lastValidSeq } of packetChunks(packet)) {
       statements.push(
         insertPacket.bind(
           deviceId,
-          packet.batchId,
-          packet.bootId,
-          packet.volumeId,
+          batchId,
+          bootId,
+          volumeId,
           samples[0].seq,
           samples[samples.length - 1].seq,
           samples.length,
           lastValidSeq,
-          times.length ? Math.min(...times) : null,
-          times.length ? Math.max(...times) : null,
+          firstAt,
+          lastAt,
           JSON.stringify(samples),
           JSON.stringify(samples.map(() => receivedAtMs)),
           receivedAtMs

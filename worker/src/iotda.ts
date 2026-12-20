@@ -1,7 +1,7 @@
 import { reconcile } from './management'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { identifier, isObject, storeRecords, InvalidRecord } from './records'
+import { identifier, isObject, parseRecord, storeRecords, InvalidRecord } from './records'
 
 import { decodeVolume, sendMessage, type Downlink } from './volume'
 type Bindings = Env & Downlink & { IOTDA_PUSH_TOKEN?: string }
@@ -48,7 +48,7 @@ async function delivery(value: unknown) {
   }
   if (!Array.isArray(content.records) || content.records.length < 1 || content.records.length > 40)
     return
-  return { device, records: content.records, receipt: undefined }
+  return { device, records: content.records.map(parseRecord), receipt: undefined }
 }
 
 push.post('/', bodyLimit({ maxSize: 65536, onError: (c) => c.body(null, 413) }), async (c) => {
@@ -58,20 +58,26 @@ push.post('/', bodyLimit({ maxSize: 65536, onError: (c) => c.body(null, 413) }),
   if (!(await authenticate(c.req.raw.headers, token, now))) return c.body(null, 401)
   if (c.req.header('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
     return c.body(null, 415)
+  let data
   try {
-    const data = await delivery(await c.req.json<unknown>())
-    if (!data) return c.body(null, 400)
+    data = await delivery(await c.req.json<unknown>())
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof InvalidRecord) return c.body(null, 400)
+    throw error
+  }
+  if (!data) return c.body(null, 400)
+  try {
     if ('state' in data) {
       await reconcile(c.env.DB, data.device, data.state, now)
       return c.body(null, 200)
     }
     await storeRecords(c.env.DB, data.device, data.records, now)
-    if (data.receipt && !(await sendMessage(c.env, data.device, { message: data.receipt }, now)))
-      return c.body(null, 503)
   } catch (error) {
-    if (error instanceof SyntaxError || error instanceof InvalidRecord) return c.body(null, 400)
+    if (error instanceof InvalidRecord) return c.body(null, 400)
     throw error
   }
+  if (data.receipt && !(await sendMessage(c.env, data.device, { message: data.receipt }, now)))
+    return c.body(null, 503)
   return c.body(null, 200)
 })
 export default push
