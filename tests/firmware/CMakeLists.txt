@@ -29,7 +29,7 @@ enable_testing()
 add_test(NAME acquisition COMMAND tracker_test)
 
 add_executable(flash_probe_test flash_probe_test.c
-    ${src}/storage/flash_probe.c ${src}/storage/bench_store.c ${src}/storage/log.c
+    ${src}/storage/flash_probe.c ${src}/storage/bench_store.c ${src}/storage/journal_codec.c ${src}/storage/log.c
     ${src}/core/records.c)
 target_link_libraries(flash_probe_test PRIVATE ramfs)
 target_include_directories(flash_probe_test PRIVATE sdk ${inc})

@@ -1,3 +1,4 @@
+#include "journal_codec.h"
 #include "bench_store.h"
 #include "flash_probe.h"
 #include "tracker_log.h"
@@ -320,91 +321,8 @@ int volume_open(void)
     return rc;
 }
 
-// V1 固定小端布局，不使用编译器结构体对齐或枚举宽度。
-static uint8_t wire[2048];
+static uint8_t wire[JOURNAL_CAPACITY];
 static Volume check_volume;
-static uint64_t number(uint8_t **cursor, unsigned width, bool write, uint64_t value)
-{
-    uint64_t result = 0;
-    for (unsigned i = 0; i < width; ++i) {
-        if (write)
-            **cursor = (uint8_t)(value >> (8 * i));
-        result |= (uint64_t)**cursor << (8 * i);
-        ++*cursor;
-    }
-    return result;
-}
-
-static void bytes(uint8_t **cursor, char *s, size_t size, bool write)
-{
-    if (write)
-        memcpy(*cursor, s, size);
-    else
-        memcpy(s, *cursor, size);
-    *cursor += size;
-}
-
-static size_t codec(Volume *v, bool write)
-{
-    uint8_t *p = wire + 6;
-    bytes(&p, v->device, 65, write);
-    bytes(&p, v->boot, 17, write);
-    bytes(&p, v->volume, 48, write);
-    bytes(&p, v->batch, 25, write);
-#define FIELD(x, n)                                                                                \
-    do {                                                                                           \
-        uint64_t raw = number(&p, n, write, (uint64_t)(x));                                        \
-        if (!write)                                                                                \
-            (x) = raw;                                                                             \
-    } while (0)
-    FIELD(v->low10, 4);
-    FIELD(v->high10, 4);
-    FIELD(v->count, 1);
-    FIELD(v->events, 1);
-    if (!v->count || v->count > 30 || v->events > 10 || v->device[64] || v->boot[16] ||
-        v->volume[47] || v->batch[24] || !v->batch[0] || v->low10 >= v->high10)
-        return 0;
-    for (unsigned i = 0; i < v->count; i++) {
-        Sample *s = &v->samples[i];
-        FIELD(s->time.uptime_ms, 8);
-        FIELD(s->time.utc_ms, 8);
-        FIELD(s->seq, 8);
-        FIELD(s->reading, 1);
-        FIELD(s->temp10, 4);
-        FIELD(s->alarm, 1);
-        FIELD(s->door, 1);
-        FIELD(s->storage, 1);
-        if (s->reading > TEMP_VALID || s->alarm > ALARM_HIGH || s->door > DOOR_CLOSED ||
-            s->storage > STORE_ERROR)
-            return 0;
-    }
-    for (unsigned i = 0; i < v->events; i++) {
-        Event *e = &v->alerts[i];
-        FIELD(e->time.uptime_ms, 8);
-        FIELD(e->time.utc_ms, 8);
-        FIELD(e->seq, 8);
-        FIELD(e->sample_seq, 8);
-        FIELD(e->kind, 1);
-        FIELD(e->temp10, 4);
-        if (e->kind > DISK_RECOVERED)
-            return 0;
-    }
-#undef FIELD
-    return (size_t)(p - wire) + 4;
-}
-_Static_assert(171 + 30 * 32 + 10 * 37 + 4 <= sizeof(wire), "wire capacity");
-
-static bool envelope(size_t n, bool write)
-{
-    if (n < 10 || n > sizeof(wire))
-        return false;
-    uint8_t *p = wire;
-    if (number(&p, 4, write, 0x01314343) != 0x01314343 || number(&p, 2, write, n) != n)
-        return false;
-    uint32_t crc = lfs_crc(UINT32_MAX, wire, n - 4);
-    p = wire + n - 4;
-    return number(&p, 4, write, crc) == crc;
-}
 
 int volume_load(unsigned slot, Volume *out)
 {
@@ -421,8 +339,7 @@ int volume_load(unsigned slot, Volume *out)
         return rc;
     if (n < 0)
         return n;
-    memset(out, 0, sizeof(*out));
-    if (n != size || !envelope(n, false) || codec(out, false) != (size_t)n)
+    if (n != size || !decode_volume(wire, n, out))
         return LFS_ERR_CORRUPT;
     return 0;
 }
@@ -439,8 +356,8 @@ static int save(unsigned slot, Volume *data, bool seal)
          strcmp(data->volume, check_volume.volume) || strcmp(data->batch, check_volume.batch) ||
          strcmp(data->boot, check_volume.boot) || strcmp(data->device, check_volume.device)))
         return LFS_ERR_EXIST;
-    size_t length = codec(data, true);
-    if (!envelope(length, true))
+    size_t length = encode_volume(wire, data);
+    if (!length)
         return LFS_ERR_INVAL;
     uint32_t expected = lfs_crc(UINT32_MAX, wire, length - 4);
     // 写入运输快照前释放同槽位的诊断缓存，保留 bench.ndjson 基准记录。
@@ -501,32 +418,26 @@ int volume_retire(unsigned slot, const Volume *expected)
         return rc;
     // 回收前逐字节比较规范编码，不能仅比较 CRC。
     static uint8_t disk[sizeof(wire)];
-    size_t n = codec(&check_volume, true);
-    memcpy(disk, wire, n - 4);
+    size_t n = encode_volume(wire, &check_volume);
+    if (!n)
+        return LFS_ERR_CORRUPT;
+    memcpy(disk, wire, n);
     check_volume = *expected;
-    if (writing == (int)slot || codec(&check_volume, true) != n || memcmp(disk, wire, n - 4))
+    if (writing == (int)slot || encode_volume(wire, &check_volume) != n || memcmp(disk, wire, n))
         return LFS_ERR_INVAL;
     rc = lfs_rename(&journal, slots[slot], "confirmed");
     return rc ? rc : lfs_remove(&journal, "confirmed");
 }
 
 // 根目录属性 A/B 与卷独立提交，不占用数据块。
-enum { TRIP_BYTES = 6 + 8 + 4 + 25 + 33 + 4 };
 static int read_trip(unsigned side, Trip *out)
 {
     int n = lfs_getattr(&journal, "/", 10 + side, wire, TRIP_BYTES);
     if (n < 0)
         return n;
-    if (n != TRIP_BYTES || !envelope(n, false))
+    if (n != TRIP_BYTES || !decode_trip(wire, out) || (out->version & 1) != side)
         return LFS_ERR_CORRUPT;
-    uint8_t *p = wire + 6;
-    out->effective = number(&p, 8, false, 0);
-    out->version = number(&p, 4, false, 0);
-    bytes(&p, out->batch, 25, false);
-    bytes(&p, out->operation, 33, false);
-    return !out->version || (out->version & 1) != side || out->batch[24] || out->operation[32]
-               ? LFS_ERR_CORRUPT
-               : 0;
+    return 0;
 }
 
 int trip_load(Trip *out)
@@ -554,13 +465,7 @@ int trip_save(const Trip *next)
     if (!next->version || next->version != old.version + 1 || next->batch[24] ||
         next->operation[32])
         return LFS_ERR_INVAL;
-    Trip copy = *next;
-    uint8_t *p = wire + 6;
-    number(&p, 8, true, next->effective);
-    number(&p, 4, true, next->version);
-    bytes(&p, copy.batch, 25, true);
-    bytes(&p, copy.operation, 33, true);
-    envelope(TRIP_BYTES, true);
+    encode_trip(wire, next);
     rc = lfs_setattr(&journal, "/", 10 + (next->version & 1), wire, TRIP_BYTES);
     if (!rc)
         rc = trip_load(&old);

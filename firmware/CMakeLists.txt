@@ -31,6 +31,6 @@ set(lfs "${CMAKE_CURRENT_SOURCE_DIR}/../../../open_source/littlefs/v2.5.0")
 set(PUBLIC_HEADER ${PUBLIC_HEADER} "${lfs}" PARENT_SCOPE)
 set(SOURCES ${SOURCES}
     "${src}/storage/log.c"
-    "${src}/storage/bench_store.c"
+    "${src}/storage/bench_store.c" "${src}/storage/journal_codec.c"
     "${lfs}/lfs.c" "${lfs}/lfs_util.c"
     PARENT_SCOPE)
