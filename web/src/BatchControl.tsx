@@ -31,10 +31,10 @@ export function BatchControl({ refresh }: { refresh: () => void }) {
         if (next.last?.status === 'applied' || next.last?.status === 'expired') setNotice('')
         setDevice(next)
         setError('')
-      } catch {
+      } catch (cause) {
         if (controller.signal.aborted) return
         setDevice(undefined)
-        setError('无法核实设备状态')
+        setError(cause instanceof ApiError ? cause.message : '无法核实设备状态')
       }
       timer = window.setTimeout(() => void load(), 5000)
     }

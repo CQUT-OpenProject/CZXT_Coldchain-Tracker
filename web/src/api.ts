@@ -94,8 +94,8 @@ const state = z.strictObject({
 })
 export type DeviceState = z.infer<typeof state> & { until: number }
 export type LatestResponse = z.infer<typeof latest>
-export type Batch = z.infer<typeof batch>
-export type SampleRecord = z.infer<typeof sample>
+type Batch = z.infer<typeof batch>
+type SampleRecord = z.infer<typeof sample>
 export type EventRecord = z.infer<typeof event>
 export type Temperature = SampleRecord['temperature']
 export type Received<T> = { record: T; receivedAtMs: number; source: 'iotda' }
@@ -123,6 +123,7 @@ async function request<T>(path: string, schema: z.ZodType<T>, signal: AbortSigna
   try {
     json = await response.json()
   } catch (cause) {
+    if (!(cause instanceof SyntaxError)) throw cause
     throw new ApiError('服务器数据格式异常，请刷新', { cause })
   }
   const data = schema.safeParse(json)
@@ -164,35 +165,39 @@ export function submit(expectedVersion: number, batchId: string | null) {
     JSON.stringify({ operationId, expectedVersion, batchId })
   )
 }
-export async function readOverview(selection: string, minutes: number, signal: AbortSignal) {
+type Overview = {
+  batches: Batch[]
+  selected: Batch | undefined
+  latest: LatestResponse
+  analysis: Analysis
+  alerts: Received<EventRecord>[]
+  windowEnd: number
+}
+export const emptyOverview: Overview = {
+  batches: [],
+  selected: undefined,
+  latest: null,
+  analysis: {
+    stats: { count: 0, low: 0, normal: 0, high: 0, failed: 0, min: null, max: null, mean: null },
+    series: [],
+    recent: []
+  },
+  alerts: [],
+  windowEnd: 0
+}
+export async function readOverview(
+  selection: string,
+  minutes: number,
+  signal: AbortSignal
+): Promise<Overview> {
   const batches = await pages('/batches?limit=200', batch, signal)
-  if (selection && !batches.some((b) => b.batchId === selection)) throw new Error('所选批次不存在')
-  const selected =
-    batches.find((b) => b.batchId === selection) ??
-    batches.find((b) => b.status === 'active') ??
-    batches[0]
-  if (!selected)
-    return {
-      batches,
-      latest: null,
-      analysis: {
-        stats: {
-          count: 0,
-          low: 0,
-          normal: 0,
-          high: 0,
-          failed: 0,
-          min: null,
-          max: null,
-          mean: null
-        },
-        series: [],
-        recent: []
-      },
-      alerts: [],
-      windowEnd: 0,
-      selected: ''
-    }
+  const selected = selection
+    ? batches.find((b) => b.batchId === selection)
+    : (batches.find((b) => b.status === 'active') ?? batches[0])
+  if (!selected) {
+    if (selection) throw new Error('所选批次不存在')
+    return emptyOverview
+  }
   const batchId = selected.batchId
   const current = await request('/latest?batchId=' + batchId, latest, signal)
   const windowEnd = selected.endedAtMs ?? Date.now()
@@ -214,10 +219,10 @@ export async function readOverview(selection: string, minutes: number, signal: A
     throw new Error('批次不匹配')
   return {
     batches,
+    selected,
     latest: current,
     analysis: summary,
     alerts: alerts.reverse(),
-    windowEnd,
-    selected: batchId
+    windowEnd
   }
 }
