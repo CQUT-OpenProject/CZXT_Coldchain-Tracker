@@ -8,7 +8,7 @@ import {
   YAxis
 } from 'recharts'
 
-import type { Point } from './temperature'
+import type { Analysis } from './api'
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit',
@@ -52,7 +52,7 @@ export default function TemperatureChart({
   endMs,
   dark = false
 }: {
-  data: Point[]
+  data: Analysis['series']
   startMs: number
   endMs: number
   dark?: boolean

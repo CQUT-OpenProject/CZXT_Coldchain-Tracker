@@ -233,6 +233,19 @@ describe('查询与入库', () => {
     )
   })
 
+  test('空窗口没有均值，重启打断曲线，每条样本使用自己的阈值', async () => {
+    const empty = await get('analysis' + range)
+    expect(empty.stats.mean).toBeNull()
+    expect(empty.series).toEqual([])
+    await write([
+      sample,
+      { ...sample, bootId: 'restart', atMs: sample.atMs! + 3000, highC: 9, alarm: 'normal' }
+    ])
+    const { stats, series } = await get('analysis' + range)
+    expect(stats).toMatchObject({ count: 2, high: 1, normal: 1, mean: 9 })
+    expect(series.map((point: { valueC: number | null }) => point.valueC)).toEqual([9, null, 9])
+  })
+
   test('分析接口一次返回窗口统计、断点序列和近期样本', async () => {
     await write(
       examples.samples.items.map((item) => item.record),
