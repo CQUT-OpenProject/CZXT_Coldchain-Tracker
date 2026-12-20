@@ -367,6 +367,8 @@ describe('IoTDA 回调和整卷确认', () => {
     })
     vi.stubGlobal('fetch', down)
     try {
+      down.mockRejectedValueOnce(new DOMException('下行超时', 'TimeoutError'))
+      expect((await send(payload, undefined, undefined, config)).status).toBe(503)
       expect((await send(payload, undefined, undefined, config)).status).toBe(200)
       expect((await get('samples' + range)).items).toHaveLength(2)
       down.mockImplementationOnce(async (_url: RequestInfo | URL, options?: RequestInit) => {

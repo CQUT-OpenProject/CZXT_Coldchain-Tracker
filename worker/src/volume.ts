@@ -131,14 +131,19 @@ export async function sendMessage(
   const response = await fetch('https://' + host + path, {
     method: 'POST',
     redirect: 'manual',
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(payload.ttl === 0 ? 5000 : 10000),
     headers: {
       'Content-Type': 'application/json',
       'X-Sdk-Date': date,
       Authorization: authorization
     },
     body
+  }).catch((error: unknown) => {
+    if (!(error instanceof DOMException && error.name === 'TimeoutError')) throw error
+    console.warn('IoTDA 下行请求超时，设备接收状态未知')
+    return null
   })
+  if (!response) return false
   await response.body?.cancel()
   return response.ok
 }
