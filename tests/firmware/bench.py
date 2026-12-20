@@ -3,14 +3,14 @@ from pathlib import Path
 import re
 import sys
 
-SAMPLE_RE = re.compile(r"Coldchain: seq=(\d+) elapsed_ms=(\d+) temp=(\w+) door=error\s*$")
+SAMPLE_RE = re.compile(
+    r"Coldchain: seq=(\d+) elapsed_ms=(\d+) temp=(valid|failed|not_due) "
+    r"value10=(-?\d+) door=(?:open|closed|error) opto=-?\d+\s*$"
+)
 BATCH_RE = re.compile(r"Coldchain: batch=([1-4]) bytes=([1-9]\d*) crc=(0x[0-9a-f]+)", re.I)
 BATCH_END_RE = re.compile(r"Coldchain: batch=([1-4]) bytes=([1-9]\d*) crc=(0x[0-9a-f]+)\s*$", re.I)
 GEN_RE = re.compile(r"Coldchain: log_generation=(\d+)")
 STORAGE_RE = re.compile(r"Coldchain: storage=(init|read) rc=0 bytes=([1-9]\d*) crc=(0x[0-9a-f]+)\s*$", re.I)
-ALLOWED_RE = re.compile(
-    r"Coldchain: (mqtt=(?:puback |online )|partition id=|storage=init rc=0 |batches=|batch=|storage_full event=|log_stopped rc=-28|period=)"
-)
 
 
 def fail(message: str) -> None:
@@ -130,35 +130,37 @@ def main() -> None:
         print("Verified four batches, original file and full notifications across reset.")
         offset = boot
 
-    start = find_index(
-        lines,
-        lambda line: (m := SAMPLE_RE.search(line)) is not None and int(m[1]) % 30 == 0,
-        offset,
-    )
-    if start < 0:
-        fail("Capture a 30 s period beginning at an aligned sequence")
-    first = int(SAMPLE_RE.search(lines[start])[1])  # type: ignore[index]
+    first = None
     count = 0
     max_delay = 0
-    for line in lines[start:]:
-        if "Coldchain" not in line or ALLOWED_RE.search(line):
+    for line in lines[offset:]:
+        if first is not None and "Coldchain Tracker: boot" in line:
+            fail("Board reset during capture")
+        if "Coldchain: seq=" not in line:
             continue
-        if count == 30:
-            break
         match = SAMPLE_RE.search(line)
         if not match:
-            fail(f"Invalid diagnostic at slot {count}")
-        seq, ms, status = match.groups()
+            fail(f"Invalid sample at slot {count}")
+        seq, ms, status, value = match.groups()
+        seq = int(seq)
+        if first is None:
+            if seq % 30:
+                continue
+            first = seq
         expected = first + count
-        if int(seq) != expected:
+        if seq != expected:
             fail(f"Expected seq {expected}, got {seq}")
-        elapsed_seconds = int(ms) // 1000
-        if not expected <= elapsed_seconds < expected + 2:
-            fail(f"Slot {count} elapsed_ms {ms} out of range for seq {expected}")
-        if status not in ("valid", "failed"):
-            fail(f"Invalid temperature status: {status}")
-        max_delay = max(max_delay, int(ms) - expected * 1000)
+        delay = int(ms) - seq * 1000
+        if not 0 <= delay < 1000:
+            fail(f"Sample {seq} outside its one-second slot")
+        if (status == "not_due") != (seq % 3 != 0):
+            fail(f"Unexpected temperature status {status} at seq {seq}")
+        if status != "valid" and int(value) != 0:
+            fail(f"Unexpected temperature value at seq {seq}")
+        max_delay = max(max_delay, delay)
         count += 1
+        if count == 30:
+            break
     if count != 30:
         fail(f"Expected 30 samples, got {count}")
     print(f"Verified 30 samples over 30 s, max schedule offset {max_delay} ms.")
