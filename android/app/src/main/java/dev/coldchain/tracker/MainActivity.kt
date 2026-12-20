@@ -91,14 +91,12 @@ class MainActivity : ComponentActivity() {
             showError(
                 title = "未配置受信任的页面地址",
                 detail = "请使用 -PwebUrl=https://... 重新构建应用。",
-                allowRetry = false,
             )
         }
     }
 
     private fun buildErrorPanel(): LinearLayout {
-        val density = resources.displayMetrics.density
-        val pad = (24 * density).toInt()
+        val pad = dp(24)
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -150,104 +148,94 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        webView.webViewClient = object : WebViewClient() {
-            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                if (view !== webView) return true
-                destroyBrowser()
-                configureWebView()
-                showError("页面进程已退出", "重试将重新读取设备状态。", true)
-                return true
-            }
+        webView.webViewClient = TrackerClient()
+    }
 
-            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                back.isEnabled = view.canGoBack()
-            }
+    private inner class TrackerClient : WebViewClient() {
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (view !== webView) return true
+            destroyBrowser()
+            configureWebView()
+            showError("页面进程已退出", "重试将重新读取设备状态。")
+            return true
+        }
 
-            override fun shouldInterceptRequest(
-                view: WebView,
-                request: WebResourceRequest,
-            ): WebResourceResponse? {
-                if (isTrustedUri(request.url)) return null
-                return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), null)
-            }
+        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+            back.isEnabled = view.canGoBack()
+        }
 
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val uri = request?.url ?: return true
-                return !isTrustedUri(uri)
-            }
+        override fun shouldInterceptRequest(
+            view: WebView,
+            request: WebResourceRequest,
+        ): WebResourceResponse? {
+            if (isTrustedUri(request.url)) return null
+            return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), null)
+        }
 
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                val uri = if (url != null) url.toUri() else null
-                if (uri == null || !isTrustedUri(uri)) {
-                    mainFrameFailed = true
-                    view?.stopLoading()
-                    showError(
-                        title = "已阻止不受信任的地址",
-                        detail = "仅允许加载已配置的 HTTPS 页面。",
-                        allowRetry = trustedUrl != null,
-                    )
-                    return
-                }
-                mainFrameFailed = false
-                hideError()
-                progressBar.visibility = View.VISIBLE
-            }
+        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            val uri = request?.url ?: return true
+            return !isTrustedUri(uri)
+        }
 
-            override fun onPageFinished(view: WebView?, url: String?) {
-                progressBar.visibility = View.GONE
-                if (!mainFrameFailed) {
-                    webView.visibility = View.VISIBLE
-                    errorPanel.visibility = View.GONE
-                }
-                back.isEnabled = webView.canGoBack()
-            }
-
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: WebResourceError?,
-            ) {
-                if (request?.isForMainFrame != true) return
-                mainFrameFailed = true
-                val code = error?.errorCode ?: -1
-                val desc = error?.description?.toString().orEmpty().ifBlank { "网络连接失败" }
+        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            val uri = url?.toUri()
+            if (uri == null || !isTrustedUri(uri)) {
+                view?.stopLoading()
                 showError(
-                    title = "页面加载失败",
-                    detail = "$desc (code=$code)",
-                    allowRetry = trustedUrl != null,
+                    title = "已阻止不受信任的地址",
+                    detail = "仅允许加载已配置的 HTTPS 页面。",
                 )
+                return
             }
+            hideError()
+            progressBar.visibility = View.VISIBLE
+        }
 
-            override fun onReceivedHttpError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                errorResponse: WebResourceResponse?,
-            ) {
-                if (request?.isForMainFrame != true) return
-                mainFrameFailed = true
-                val status = errorResponse?.statusCode ?: 0
-                val reason = errorResponse?.reasonPhrase.orEmpty().ifBlank { "服务返回异常状态" }
-                showError(
-                    title = "服务暂不可用",
-                    detail = "HTTP $status · $reason",
-                    allowRetry = trustedUrl != null,
-                )
-            }
+        override fun onPageFinished(view: WebView?, url: String?) {
+            progressBar.visibility = View.GONE
+            if (!mainFrameFailed) hideError()
+            back.isEnabled = webView.canGoBack()
+        }
 
-            override fun onReceivedSslError(
-                view: WebView?,
-                handler: SslErrorHandler?,
-                error: SslError?,
-            ) {
-                handler?.cancel()
-                mainFrameFailed = true
-                val primary = error?.primaryError ?: -1
-                showError(
-                    title = "HTTPS 证书校验失败",
-                    detail = "已中止加载以保护连接安全 (ssl=$primary)",
-                    allowRetry = trustedUrl != null,
-                )
-            }
+        override fun onReceivedError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            error: WebResourceError?,
+        ) {
+            if (request?.isForMainFrame != true) return
+            val code = error?.errorCode ?: -1
+            val desc = error?.description?.toString().orEmpty().ifBlank { "网络连接失败" }
+            showError(
+                title = "页面加载失败",
+                detail = "$desc (code=$code)",
+            )
+        }
+
+        override fun onReceivedHttpError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            errorResponse: WebResourceResponse?,
+        ) {
+            if (request?.isForMainFrame != true) return
+            val status = errorResponse?.statusCode ?: 0
+            val reason = errorResponse?.reasonPhrase.orEmpty().ifBlank { "服务返回异常状态" }
+            showError(
+                title = "服务暂不可用",
+                detail = "HTTP $status · $reason",
+            )
+        }
+
+        override fun onReceivedSslError(
+            view: WebView?,
+            handler: SslErrorHandler?,
+            error: SslError?,
+        ) {
+            handler?.cancel()
+            val primary = error?.primaryError ?: -1
+            showError(
+                title = "HTTPS 证书校验失败",
+                detail = "已中止加载以保护连接安全 (ssl=$primary)",
+            )
         }
     }
 
@@ -256,21 +244,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadTrustedPage(url: String) {
-        mainFrameFailed = false
         hideError()
         webView.loadUrl(url)
     }
 
-    private fun showError(title: String, detail: String, allowRetry: Boolean) {
+    private fun showError(title: String, detail: String) {
+        mainFrameFailed = true
         progressBar.visibility = View.GONE
         webView.visibility = View.GONE
         errorTitle.text = title
         errorDetail.text = detail
-        retryButton.visibility = if (allowRetry) View.VISIBLE else View.GONE
+        retryButton.visibility = if (trustedUrl != null) View.VISIBLE else View.GONE
         errorPanel.visibility = View.VISIBLE
     }
 
     private fun hideError() {
+        mainFrameFailed = false
         errorPanel.visibility = View.GONE
         webView.visibility = View.VISIBLE
     }
