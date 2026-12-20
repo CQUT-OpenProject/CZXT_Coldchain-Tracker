@@ -1,3 +1,4 @@
+import { QueryError, check, query, pagination, timeRange } from './query'
 import { management } from './management'
 import push from './iotda'
 import { Hono } from 'hono'
@@ -8,18 +9,6 @@ app.route('/iotda/messages', push)
 const prefix = '/api/v1/devices/:deviceId'
 
 app.route(prefix, management)
-
-class QueryError extends Error {
-  constructor(
-    readonly code: 'INVALID_QUERY' | 'INVALID_CURSOR' | 'NOT_FOUND',
-    message: string
-  ) {
-    super(message)
-  }
-}
-function check(condition: unknown, message = '查询参数无效'): asserts condition {
-  if (!condition) throw new QueryError('INVALID_QUERY', message)
-}
 
 app.onError((error, c) => {
   if (error instanceof QueryError) {
@@ -36,22 +25,7 @@ app.onError((error, c) => {
   return c.json({ error: { code: 'INTERNAL_ERROR', message: '查询失败' } }, 500)
 })
 
-function decimal(value: string | null) {
-  check(value !== null && /^[0-9]+$/.test(value) && uint(Number(value)))
-  return Number(value)
-}
-
-function query(url: string, allowed: string[]) {
-  const params = new URL(url).searchParams
-  const seen = new Set<string>()
-  for (const key of params.keys()) {
-    check(allowed.includes(key) && !seen.has(key))
-    seen.add(key)
-  }
-  return params
-}
-
-async function known(db: D1Database, device: string, batch?: string) {
+async function known(db: D1Database, device: string | undefined, batch?: string) {
   check(identifier(device))
   const found =
     batch === undefined
@@ -131,7 +105,7 @@ type AnalysisStats = {
 app.get(prefix + '/latest', async (c) => {
   const batch = query(c.req.url, ['batchId']).get('batchId')
   check(identifier(batch))
-  const device = c.req.param('deviceId') ?? ''
+  const device = c.req.param('deviceId')
   const db = c.env.DB
   await known(db, device, batch)
   const packet = await db.prepare(currentPacketSql).bind(device, batch).first<PacketRow>()
@@ -156,13 +130,8 @@ app.get(prefix + '/latest', async (c) => {
 })
 
 app.get(prefix + '/analysis', async (c) => {
-  const params = query(c.req.url, ['batchId', 'fromMs', 'toMs'])
-  const batch = params.get('batchId')
-  check(identifier(batch))
-  const from = decimal(params.get('fromMs'))
-  const to = decimal(params.get('toMs'))
-  check(from < to, 'fromMs 必须小于 toMs')
-  const device = c.req.param('deviceId') ?? ''
+  const { batch, from, to } = timeRange(c.req.url)
+  const device = c.req.param('deviceId')
   const db = c.env.DB
   await known(db, device, batch)
   const { results } = await db
@@ -171,26 +140,26 @@ app.get(prefix + '/analysis', async (c) => {
       ORDER BY first_at_ms,boot_id,id`)
     .bind(device, batch, Math.max(0, from - 30_000), to, from)
     .all<PacketRow>()
-  const samples = results
-    .flatMap(unpackPacket)
-    .filter(
-      (item) =>
-        'seq' in item.record &&
-        item.record.atMs !== null &&
-        item.record.atMs >= from &&
-        item.record.atMs < to
-    )
-    .sort(
-      (left, right) =>
-        left.record.atMs! - right.record.atMs! ||
-        (left.record.bootId < right.record.bootId
-          ? -1
-          : left.record.bootId > right.record.bootId
-            ? 1
-            : 0) ||
-        ('seq' in left.record && 'seq' in right.record ? left.record.seq - right.record.seq : 0)
-    )
+  const samples = results.flatMap(unpackPacket)
+  return c.json(analyzeWindow(samples, from, to))
+})
 
+type ReceivedSample = ReturnType<typeof unpackPacket>[number]
+type TimedSample = ReceivedSample & { record: { atMs: number } }
+
+function compareSamples({ record: left }: TimedSample, { record: right }: TimedSample) {
+  if (left.atMs !== right.atMs) return left.atMs - right.atMs
+  if (left.bootId !== right.bootId) return left.bootId < right.bootId ? -1 : 1
+  return left.seq - right.seq
+}
+
+function analyzeWindow(rows: ReceivedSample[], from: number, to: number) {
+  const samples = rows
+    .filter((item): item is TimedSample => {
+      const { atMs } = item.record
+      return atMs !== null && atMs >= from && atMs < to
+    })
+    .sort(compareSamples)
   const series: Array<{ atMs: number; valueC: number | null }> = []
   let previous: { atMs: number; bootId: string } | undefined
   const stats: AnalysisStats = {
@@ -205,14 +174,11 @@ app.get(prefix + '/analysis', async (c) => {
   }
   let sum = 0
   for (const { record } of samples) {
-    if (!('seq' in record)) continue
     const atMs = record.atMs
-    if (atMs === null) continue
     const temperature = record.temperature
     if (temperature.status === 'failed') stats.failed++
     if (temperature.status !== 'valid') continue
     const valueC = temperature.valueC
-    if (valueC === null) throw new Error('有效温度缺少读数')
     if (previous && (atMs - previous.atMs > 4500 || previous.bootId !== record.bootId))
       series.push({ atMs: Math.floor((previous.atMs + atMs) / 2), valueC: null })
     series.push({ atMs, valueC })
@@ -226,49 +192,7 @@ app.get(prefix + '/analysis', async (c) => {
     stats.max = stats.max === null ? valueC : Math.max(stats.max, valueC)
   }
   if (stats.count) stats.mean = sum / stats.count
-  return c.json({ stats, series, recent: samples.slice(-8).reverse() })
-})
-
-type Key = [number | null, string, number | null]
-async function cursorFor(scope: unknown[], key: Key) {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(JSON.stringify([scope, key]))
-  )
-  return btoa(JSON.stringify(key) + '.' + String.fromCharCode(...new Uint8Array(digest)))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replace(/=+$/, '')
-}
-
-async function pagination(params: URLSearchParams, scope: unknown[]) {
-  const limit = decimal(params.get('limit') ?? '50')
-  check(limit >= 1 && limit <= 200)
-  const cursor = params.get('cursor')
-  let after: Key | undefined
-  if (cursor !== null) {
-    try {
-      if (/^[A-Za-z0-9_-]{1,512}$/.test(cursor)) {
-        const decoded = atob(cursor.replaceAll('-', '+').replaceAll('_', '/'))
-        const key: unknown = JSON.parse(decoded.slice(0, -33))
-        if (
-          Array.isArray(key) &&
-          key.length === 3 &&
-          identifier(key[1]) &&
-          (scope[1] === 'batches'
-            ? (key[0] === null || uint(key[0])) && key[2] === null
-            : uint(key[0]) && uint(key[2]))
-        ) {
-          after = [key[0], key[1], key[2]]
-        }
-      }
-    } catch {
-      /* 非法编码统一返回 INVALID_CURSOR */
-    }
-    if (!after || (await cursorFor(scope, after)) !== cursor)
-      throw new QueryError('INVALID_CURSOR', '游标与查询不匹配')
-  }
-  return { limit, after, next: (key: Key) => cursorFor(scope, key) }
+  return { stats, series, recent: samples.slice(-8).reverse() }
 }
 
 type Batch = {
@@ -279,7 +203,7 @@ type Batch = {
   status: string
 }
 app.get(prefix + '/batches', async (c) => {
-  const device = c.req.param('deviceId') ?? ''
+  const device = c.req.param('deviceId')
   const page = await pagination(query(c.req.url, ['limit', 'cursor']), [device, 'batches'])
   const db = c.env.DB
   await known(db, device)
@@ -318,13 +242,8 @@ app.get(prefix + '/batches', async (c) => {
 
 for (const path of ['samples', 'alerts']) {
   app.get(prefix + '/' + path, async (c) => {
-    const device = c.req.param('deviceId') ?? ''
-    const params = query(c.req.url, ['batchId', 'fromMs', 'toMs', 'limit', 'cursor'])
-    const batch = params.get('batchId')
-    check(identifier(batch))
-    const from = decimal(params.get('fromMs')),
-      to = decimal(params.get('toMs'))
-    check(from < to, 'fromMs 必须小于 toMs')
+    const device = c.req.param('deviceId')
+    const { params, batch, from, to } = timeRange(c.req.url, true)
     const page = await pagination(params, [device, path, batch, from, to])
     const db = c.env.DB
     await known(db, device, batch)

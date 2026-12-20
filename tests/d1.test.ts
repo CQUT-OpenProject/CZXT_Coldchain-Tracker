@@ -114,6 +114,7 @@ describe('查询与入库', () => {
       'alerts' + range + suffix,
       path.replace('610000', '610001') + suffix,
       path + '&cursor=!',
+      path + '&cursor=A',
       path + suffix + 'x'
     ]) {
       expect((await get(bad, 400)).error.code).toBe('INVALID_CURSOR')
