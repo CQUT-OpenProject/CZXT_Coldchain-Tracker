@@ -245,14 +245,16 @@ static bool connect_once(wifi_sta_config_stru *config)
     bool online = false;
     while (linked()) {
         if (netifapi_dhcp_is_bound(iface) == ERR_OK) {
+            if (!online) {
 #if COLDCHAIN_MQTT
-            if (!online && save_pending) persist();
+                if (save_pending) persist();
 #endif
-            if (!online) osal_printk("Coldchain: wifi=online\r\n");
+                osal_printk("Coldchain: wifi=online\r\n");
 #if COLDCHAIN_MQTT
-            if (!online) cloud_online(true);
+                cloud_online(true);
 #endif
-            online = true;
+                online = true;
+            }
         } else if (online || uapi_systick_get_ms() >= deadline) {
             break;
         }

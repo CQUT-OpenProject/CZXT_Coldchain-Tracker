@@ -138,6 +138,33 @@ void cloud_tick(const Tick *tick)
     if (osal_msg_queue_write_copy(samples, &copy, sizeof(copy), 0))
         osal_printk("Coldchain: journal=dropped seq=%u\r\n", (unsigned)tick->sample.seq);
 }
+static int restore_journal(void)
+{
+    Trip initial = {0};
+    int rc = volume_open();
+    if (rc)
+        return rc;
+    for (unsigned i = 0; i < LOG_CAPACITY; ++i) {
+        rc = volume_load(i, &ring[i].data);
+        if (rc == LFS_ERR_NOENT)
+            continue;
+        if (rc)
+            return rc;
+        if (strcmp(ring[i].data.device, login.device))
+            return LFS_ERR_INVAL;
+        transfer(i, READY);
+    }
+
+    rc = trip_load(&initial);
+    if (rc)
+        return rc;
+    unsigned irq = osal_irq_lock();
+    active = initial;
+    restored = true;
+    osal_irq_restore(irq);
+    return 0;
+}
+
 static int journal_task(void *arg)
 {
     (void)arg;
@@ -149,32 +176,11 @@ static int journal_task(void *arg)
             break;
         osal_msleep(100);
     }
-    unsigned slot = LOG_CAPACITY, irq;
-    Trip initial = {0};
+    unsigned slot = LOG_CAPACITY;
     bool waiting = false;
-    int rc = volume_open();
+    int rc = restore_journal();
     if (rc)
         goto fail;
-    for (unsigned i = 0; i < LOG_CAPACITY; ++i) {
-        rc = volume_load(i, &ring[i].data);
-        if (rc == LFS_ERR_NOENT)
-            continue;
-        if (rc)
-            goto fail;
-        if (strcmp(ring[i].data.device, login.device)) {
-            rc = LFS_ERR_INVAL;
-            goto fail;
-        }
-        transfer(i, READY);
-    }
-
-    rc = trip_load(&initial);
-    if (rc)
-        goto fail;
-    irq = osal_irq_lock();
-    active = initial;
-    restored = true;
-    osal_irq_restore(irq);
     static Volume current;
 
     TaggedTick item;

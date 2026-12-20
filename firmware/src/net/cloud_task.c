@@ -198,6 +198,50 @@ static int publish(mbedtls_ssl_context *ssl)
 
 #endif
 #if COLDCHAIN_DURABLE
+// 断线时保留尚未收到 PUBACK 的事件，重连后优先重发。
+static bool event_pending;
+
+static int prepare_publish(bool initialized, uint16_t id, size_t *length)
+{
+    static TaggedEvent tagged;
+    unsigned size = sizeof(tagged);
+    if (initialized && !event_pending && !osal_msg_queue_read_copy(events, &tagged, &size, 0)) {
+        event_pending = true;
+        if (!tagged.batch[0])
+            label(tagged.batch);
+        if (tagged.event.time.uptime_ms >= sync_ms)
+            tagged.event.time.utc_ms = login.epoch_ms + tagged.event.time.uptime_ms - sync_ms;
+    }
+    *length = 0;
+    if (event_pending) {
+        char volume[48];
+        volume_id(volume, tagged.event.sample_seq);
+        Config cfg = {.device = login.device,
+                      .batch = tagged.batch,
+                      .boot = login.boot,
+                      .volume = volume,
+                      .low10 = 20,
+                      .high10 = 80};
+        *length = mqtt_publish_packet(packet, sizeof(packet), &cfg, id, NULL, 0, &tagged.event);
+        if (!*length)
+            return -1;
+    } else {
+        for (unsigned i = 0; i < LOG_CAPACITY; ++i) {
+            uint64_t now = uapi_systick_get_ms();
+            if (phase(i) != READY || ring[i].retry > now)
+                continue;
+            *length = mqtt_seal(packet, sizeof(packet), &ring[i].data, id, receipt_hash,
+                               ring[i].receipt);
+            if (!*length)
+                return -1;
+            ring[i].retry = now + 45000;
+            osal_printk("Coldchain: journal=send slot=%u id=%u\r\n", i, (unsigned)id);
+            break;
+        }
+    }
+    return 0;
+}
+
 static int publish_durable(mbedtls_ssl_context *ssl, mbedtls_net_context *net)
 {
     int rc = exchange(ssl, mqtt_subscribe(packet, sizeof(packet), login.device), 0x90, 1);
@@ -212,8 +256,6 @@ static int publish_durable(mbedtls_ssl_context *ssl, mbedtls_net_context *net)
     memcpy(connection, token, sizeof(connection));
     osal_irq_restore(lock);
     uint16_t id = 2;
-    static TaggedEvent tagged;
-    static bool pending;
     uint64_t report_at = 0, ping_at = 0;
     uint32_t previous = 0;
     while (online()) {
@@ -248,46 +290,14 @@ static int publish_durable(mbedtls_ssl_context *ssl, mbedtls_net_context *net)
             }
             ping_at = clock_ms + 45000;
         }
-        unsigned size = sizeof(tagged);
-        if (initialized && !pending && !osal_msg_queue_read_copy(events, &tagged, &size, 0)) {
-            pending = true;
-            if (!tagged.batch[0])
-                label(tagged.batch);
-            if (tagged.event.time.uptime_ms >= sync_ms)
-                tagged.event.time.utc_ms = login.epoch_ms + tagged.event.time.uptime_ms - sync_ms;
-        }
-        size_t n = 0;
-        if (pending) {
-            char volume[48];
-            volume_id(volume, tagged.event.sample_seq);
-            Config cfg = {.device = login.device,
-                          .batch = tagged.batch,
-                          .boot = login.boot,
-                          .volume = volume,
-                          .low10 = 20,
-                          .high10 = 80};
-            n = mqtt_publish_packet(packet, sizeof(packet), &cfg, id, NULL, 0, &tagged.event);
-            if (!n)
-                return -1;
-        } else {
-            for (unsigned i = 0; i < LOG_CAPACITY; ++i) {
-                uint64_t now = uapi_systick_get_ms();
-                if (phase(i) != READY || ring[i].retry > now)
-                    continue;
-                n = mqtt_seal(packet, sizeof(packet), &ring[i].data, id, receipt_hash,
-                              ring[i].receipt);
-                if (!n)
-                    return -1;
-                ring[i].retry = now + 45000;
-                osal_printk("Coldchain: journal=send slot=%u id=%u\r\n", i, (unsigned)id);
-                break;
-            }
-        }
+        size_t n;
+        if (prepare_publish(initialized, id, &n))
+            return -1;
         if (n) {
             rc = exchange(ssl, n, 0x40, id);
             if (rc)
                 return rc;
-            pending = false;
+            event_pending = false;
             if (++id == 0)
                 id = 2;
             continue;
