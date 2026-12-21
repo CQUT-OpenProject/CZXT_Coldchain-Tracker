@@ -71,7 +71,6 @@ cd android && ./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
 
 ## 文档
 
-- [验证结果与真机验收范围](docs/verification.md)
 - [API 与整卷确认协议](docs/api/README.md)
 - [固件构建、烧录与调试](firmware/README.md)
 - [IoTDA 接入与下行管理](iotda/README.md)
