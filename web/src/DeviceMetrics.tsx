@@ -1,11 +1,11 @@
 /*
- * 顶部核心监控指标卡片组：
- * 展示最近温度、温控告警状态、门磁状态与设备本地存储健康状态；
- * 当设备本地存储满（storage === 'full'）或异常（storage === 'error'）时，在页面顶部弹出醒目提示条。
+ * 顶部核心监控指标主视窗（统一分组表面 + 1px 细分割线）：
+ * - 左侧主区：最近/末次温度读数 + 线性温区量规（直观映射 2–8 °C 合规区间与实时游标）
+ * - 右侧状态区：温控判定状态、箱门磁状态（开门态柔和底色提示）、设备本地存储健康状态与会话详情 Popover
+ * - 当设备本地存储满（storage === 'full'）或异常（storage === 'error'）时，在主视窗上方弹出高优先级警示条
  */
 
 import {
-  DashboardOutlined,
   CheckCircleOutlined,
   ClockCircleOutlined,
   DatabaseOutlined,
@@ -15,9 +15,9 @@ import {
   UnlockOutlined,
   WarningOutlined
 } from '@ant-design/icons'
-import { Alert, Card, Row, Col, Popover, Statistic } from 'antd'
+import { Alert, Popover } from 'antd'
 import type { ReactNode } from 'react'
-import type { LatestResponse, Received, EventRecord } from './api'
+import type { EventRecord, LatestResponse, Received } from './api'
 import { formatTime } from './formatTime'
 
 type MetricMeta = { label: string; tone: string; icon: ReactNode }
@@ -118,6 +118,86 @@ function getStorageMeta(storage: 'ok' | 'full' | 'error' | undefined): StorageMe
   }
 }
 
+// 线性温区标尺呈现当前值与合规温区上下限的关系。
+function TemperatureGauge({
+  valueC,
+  lowC,
+  highC
+}: {
+  valueC: number | undefined
+  lowC: number | undefined
+  highC: number | undefined
+}) {
+  if (lowC == null || highC == null || lowC >= highC) {
+    return (
+      <div className="temp-gauge temp-gauge-empty" aria-hidden="true">
+        <div className="temp-gauge-track-placeholder" />
+        <div className="temp-gauge-labels">
+          <span>等待阈值配置</span>
+        </div>
+      </div>
+    )
+  }
+
+  const span = Math.max(2, highC - lowC)
+  let scaleMin = lowC - span * 0.5
+  let scaleMax = highC + span * 0.5
+  if (valueC != null) {
+    if (valueC < scaleMin) scaleMin = Math.floor(valueC - 1)
+    if (valueC > scaleMax) scaleMax = Math.ceil(valueC + 1)
+  }
+  const total = scaleMax - scaleMin
+  const lowPct = ((lowC - scaleMin) / total) * 100
+  const highPct = ((highC - scaleMin) / total) * 100
+  const valuePct =
+    valueC == null ? null : Math.min(98, Math.max(2, ((valueC - scaleMin) / total) * 100))
+
+  const zoneTone =
+    valueC == null ? 'neutral' : valueC < lowC ? 'info' : valueC > highC ? 'danger' : 'success'
+
+  const zoneText =
+    valueC == null
+      ? '暂无有效读数'
+      : valueC < lowC
+        ? `${valueC.toFixed(1)} 摄氏度，低于下限 ${lowC} 摄氏度`
+        : valueC > highC
+          ? `${valueC.toFixed(1)} 摄氏度，高于上限 ${highC} 摄氏度`
+          : `${valueC.toFixed(1)} 摄氏度，处于 ${lowC} 至 ${highC} 摄氏度合规区间`
+
+  return (
+    <div
+      className="temp-gauge"
+      role="meter"
+      aria-label="冷链温区量规"
+      aria-valuemin={lowC}
+      aria-valuemax={highC}
+      aria-valuenow={valueC != null ? Number(valueC.toFixed(1)) : undefined}
+      aria-valuetext={zoneText}
+    >
+      <div className="temp-gauge-track">
+        <span className="temp-gauge-seg seg-low" style={{ width: `${lowPct}%` }} />
+        <span className="temp-gauge-seg seg-safe" style={{ width: `${highPct - lowPct}%` }} />
+        <span className="temp-gauge-seg seg-high" style={{ width: `${100 - highPct}%` }} />
+        {valuePct != null && (
+          <span
+            className={`temp-gauge-thumb tone-${zoneTone}`}
+            style={{ left: `${valuePct}%` }}
+            aria-hidden="true"
+          />
+        )}
+      </div>
+      <div className="temp-gauge-ticks tabular-nums" aria-hidden="true">
+        <span className="temp-gauge-tick" style={{ left: `${lowPct}%` }}>
+          下限 {lowC}°C
+        </span>
+        <span className="temp-gauge-tick" style={{ left: `${highPct}%` }}>
+          上限 {highC}°C
+        </span>
+      </div>
+    </div>
+  )
+}
+
 export function DeviceMetrics({
   latest,
   alerts,
@@ -158,9 +238,17 @@ export function DeviceMetrics({
   const doorMeta = getDoorMeta(record?.door, Boolean(record))
   const storageMeta = getStorageMeta(storage)
 
+  const tempZoneChip =
+    displayedTemperature == null || !record
+      ? { label: '待测温', tone: 'neutral' }
+      : displayedTemperature < record.lowC
+        ? { label: '低温超限', tone: 'info' }
+        : displayedTemperature > record.highC
+          ? { label: '高温超限', tone: 'danger' }
+          : { label: '合规区间', tone: 'success' }
+
   return (
     <>
-      {' '}
       {storage === 'full' && (
         <Alert
           className="notice"
@@ -183,74 +271,88 @@ export function DeviceMetrics({
           description="无法读取本地日志，请检查设备状态"
         />
       )}
-      <Row gutter={[16, 16]} className="metric-grid">
-        <Col xs={12} lg={6}>
-          <Card className="metric-card" variant="borderless">
-            <div className="metric-heading">
-              <span>{historical ? '批次末次温度' : '最近温度'}</span>
-              <span className="metric-icon info" aria-hidden="true">
-                <DashboardOutlined />
-              </span>
+
+      <section className="telemetry-surface" aria-label="设备核心监控指标">
+        <div className="telemetry-pane-temp">
+          <div className="hero-temp-header">
+            <span className="metric-label">{historical ? '批次末次温度' : '最近温度'}</span>
+            <span className={`zone-chip tone-${tempZoneChip.tone}`}>{tempZoneChip.label}</span>
+          </div>
+
+          <div className={`hero-temp-reading tabular-nums ${latestValid ? '' : 'is-stale'}`}>
+            {displayedTemperature != null ? (
+              <>
+                <span className="hero-temp-value">{displayedTemperature.toFixed(1)}</span>
+                <span className="hero-temp-unit">°C</span>
+              </>
+            ) : (
+              <span className="hero-temp-empty">暂无</span>
+            )}
+          </div>
+
+          <TemperatureGauge
+            valueC={displayedTemperature}
+            lowC={record?.lowC}
+            highC={record?.highC}
+          />
+
+          <div className="metric-foot">
+            {record?.temperature.status === 'valid'
+              ? `${formatClock(record.atMs)} 实时读数`
+              : latest?.lastValid
+                ? `上次有效读数 ${formatClock(latest.lastValid.atMs)}`
+                : '暂无有效温度读数'}
+          </div>
+        </div>
+
+        <div className="telemetry-pane-matrix">
+          <div className="telemetry-matrix-top">
+            <div className="telemetry-cell telemetry-cell-alarm">
+              <div className="metric-heading">
+                <span>温控状态</span>
+                <span className={`metric-icon ${alarmMeta.tone}`} aria-hidden="true">
+                  {alarmMeta.icon}
+                </span>
+              </div>
+              <div className="metric-status">{alarmMeta.label}</div>
+              <div className="metric-foot">
+                {record ? `合规目标 ${record.lowC}–${record.highC} °C` : '暂无阈值'}
+              </div>
             </div>
-            <Statistic
-              value={displayedTemperature ?? '暂无'}
-              styles={{
-                content: {
-                  color: latestValid ? 'var(--text)' : 'var(--text-secondary)'
-                }
-              }}
-              formatter={(value) =>
-                typeof value === 'number' ? `${value.toFixed(1)} °C` : String(value)
-              }
-            />
-            <div className="metric-foot">
-              {record?.temperature.status === 'valid'
-                ? `${formatClock(record.atMs)} 读数`
-                : latest?.lastValid
-                  ? `上次有效 ${formatClock(latest.lastValid.atMs)}`
-                  : '暂无有效读数'}
+
+            <div
+              className={`telemetry-cell telemetry-cell-door ${record?.door === 'open' ? 'is-tint-warm' : ''}`}
+            >
+              <div className="metric-heading">
+                <span>门状态</span>
+                <span className={`metric-icon ${doorMeta.tone}`} aria-hidden="true">
+                  {doorMeta.icon}
+                </span>
+              </div>
+              <div className="metric-status">{doorMeta.label}</div>
+              <div className="metric-foot">
+                {record ? `${formatClock(record.atMs)} 采样` : '暂无记录'}
+              </div>
             </div>
-          </Card>
-        </Col>
-        <Col xs={12} lg={6}>
-          <Card className="metric-card" variant="borderless">
-            <div className="metric-heading">
-              <span>温控状态</span>
-              <span className={`metric-icon ${alarmMeta.tone}`} aria-hidden="true">
-                {alarmMeta.icon}
-              </span>
-            </div>
-            <div className="metric-status">{alarmMeta.label}</div>
-            <div className="metric-foot">
-              {record ? `目标 ${record.lowC}–${record.highC} °C` : '暂无阈值'}
-            </div>
-          </Card>
-        </Col>
-        <Col xs={12} lg={6}>
-          <Card className="metric-card" variant="borderless">
-            <div className="metric-heading">
-              <span>门状态</span>
-              <span className={`metric-icon ${doorMeta.tone}`} aria-hidden="true">
-                {doorMeta.icon}
-              </span>
-            </div>
-            <div className="metric-status">{doorMeta.label}</div>
-            <div className="metric-foot">
-              {record ? `${formatClock(record.atMs)} 采样` : '暂无记录'}
-            </div>
-          </Card>
-        </Col>
-        <Col xs={12} lg={6}>
-          <Card className="metric-card" variant="borderless">
-            <div className="metric-heading">
-              <span>设备存储</span>
-              <span className={`metric-icon ${storageMeta.tone}`} aria-hidden="true">
-                {storageMeta.icon}
-              </span>
-            </div>
-            <div className="metric-status">{storageMeta.label}</div>
-            <div className="metric-foot metric-foot-interactive">
-              <span>{storageMeta.foot}</span>
+          </div>
+
+          <div
+            className={`telemetry-cell-storage ${storage === 'full' ? 'is-tint-warm' : storage === 'error' ? 'is-tint-danger' : ''}`}
+          >
+            <div className="storage-card-inner">
+              <div className="storage-card-main">
+                <span className={`metric-icon ${storageMeta.tone}`} aria-hidden="true">
+                  {storageMeta.icon}
+                </span>
+                <div className="storage-card-copy">
+                  <div className="storage-card-title-row">
+                    <span className="metric-label">设备存储</span>
+                    <span className="storage-status-text">{storageMeta.label}</span>
+                  </div>
+                  <div className="storage-foot-text">{storageMeta.foot}</div>
+                </div>
+              </div>
+
               {record && (
                 <Popover
                   title="设备会话信息"
@@ -263,20 +365,25 @@ export function DeviceMetrics({
                       </div>
                       <div>
                         <span>当前序号</span>
-                        <span>#{record.seq}</span>
+                        <code>#{record.seq}</code>
+                      </div>
+                      <div>
+                        <span>日志卷号</span>
+                        <code>{record.volumeId}</code>
                       </div>
                     </div>
                   }
                 >
-                  <button type="button" className="foot-info-btn" aria-label="查看设备会话信息">
-                    <InfoCircleOutlined />
+                  <button type="button" className="session-info-btn" aria-label="查看设备会话信息">
+                    <InfoCircleOutlined aria-hidden="true" />
+                    <span>会话详情</span>
                   </button>
                 </Popover>
               )}
             </div>
-          </Card>
-        </Col>
-      </Row>
+          </div>
+        </div>
+      </section>
     </>
   )
 }
