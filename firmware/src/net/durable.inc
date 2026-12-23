@@ -359,16 +359,16 @@ static int journal_task(void *arg)
     (void)arg;
     wait_until_identity_ready();
 
-    int rc = restore_journal();
-    if (rc != 0) {
-        goto fail;
-    }
-
     // 静态存放当前在写窗口，避免在任务栈上占用 2 KiB+ 空间
     static Volume current;
     unsigned active_slot = LOG_CAPACITY;
     bool deferred_next_window = false; // 为 true 时表示 item 中缓存了下一窗口的首条样本，待旧卷封完后直接处理
     TaggedTick item;
+
+    int rc = restore_journal();
+    if (rc != 0) {
+        goto fail;
+    }
 
     for (;;) {
         // 1. 优先回收已收到云端确认的槽位，并检查剩余空闲槽位

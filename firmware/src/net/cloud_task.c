@@ -433,6 +433,7 @@ static int run_mqtt_session(void)
     mbedtls_ssl_config conf;
     mbedtls_net_context net;
     mbedtls_x509_crt ca;
+    size_t conn_len;
     mbedtls_ssl_init(&ssl);
     mbedtls_ssl_config_init(&conf);
     mbedtls_net_init(&net);
@@ -490,7 +491,7 @@ static int run_mqtt_session(void)
     }
 
     stage = "connect";
-    size_t conn_len = mqtt_connect_packet(packet, sizeof(packet), &login);
+    conn_len = mqtt_connect_packet(packet, sizeof(packet), &login);
     rc = mqtt_exchange(&ssl, conn_len, MQTT_PKT_CONNACK, 0);
     // 发送完毕立即擦除缓冲中的密码明文
     memset(packet, 0, sizeof(packet));
