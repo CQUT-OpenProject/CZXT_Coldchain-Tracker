@@ -1,12 +1,39 @@
+/*
+ * 监控页主内容面板集合：
+ * - AnalysisPanel：温度趋势折线图（含缺测/重启断点）与合规区间分布视图
+ * - AlertsPanel：  温度超限/恢复及存储满/恢复事件时间轴
+ * - SamplesPanel： 近期 8 条逐秒原始采样记录明细表
+ */
+
 import { lazy, Suspense, useState } from 'react'
 import { Button, Card, Empty, Segmented, Select, Spin, Tag, Timeline, Typography } from 'antd'
 import type { Analysis, Temperature, EventRecord, Received } from './api'
 import { formatTime } from './formatTime'
+
 const { Text } = Typography
 const TemperatureChart = lazy(() => import('./TemperatureChart'))
-function tempLabel(temperature: Temperature) {
+
+function formatTemperatureLabel(temperature: Temperature) {
   if (temperature.status === 'valid') return `${temperature.valueC.toFixed(1)} °C`
   return temperature.status === 'failed' ? '读取失败' : '—'
+}
+
+function getEventColor(kind: EventRecord['detail']['kind']) {
+  if (kind.includes('recovered')) return 'green'
+  if (kind === 'temperature_low') return 'blue'
+  return 'red'
+}
+
+function getDoorText(door: 'open' | 'closed' | 'error') {
+  if (door === 'open') return '已打开'
+  if (door === 'closed') return '已关闭'
+  return '异常'
+}
+
+function getStorageTag(storage: 'ok' | 'full' | 'error') {
+  if (storage === 'ok') return { label: '正常', color: 'success' as const }
+  if (storage === 'full') return { label: '已满', color: 'warning' as const }
+  return { label: '异常', color: 'error' as const }
 }
 
 export function AnalysisPanel({
@@ -28,6 +55,24 @@ export function AnalysisPanel({
 }) {
   const { series: chartData, stats } = analysis
   const [view, setView] = useState('趋势')
+
+  // 有效读数存在时构造顶部四项汇总指标
+  const summaryMetrics =
+    stats.count > 0
+      ? [
+          { label: '最低', value: `${stats.min!.toFixed(1)}°C` },
+          { label: '平均', value: `${stats.mean!.toFixed(1)}°C` },
+          { label: '最高', value: `${stats.max!.toFixed(1)}°C` },
+          { label: '合规率', value: `${((100 * stats.normal) / stats.count).toFixed(1)}%` }
+        ]
+      : []
+
+  const tempBands = [
+    { name: '低于下限', count: stats.low, barColor: 'var(--info)' },
+    { name: '合规', count: stats.normal, barColor: 'var(--success)' },
+    { name: '高于上限', count: stats.high, barColor: 'var(--danger)' }
+  ]
+
   return (
     <Card
       className="panel-card chart-card"
@@ -70,14 +115,10 @@ export function AnalysisPanel({
       ) : (
         <>
           <div className="temp-summary">
-            {['最低', '平均', '最高', '合规率'].map((label, i) => (
+            {summaryMetrics.map(({ label, value }) => (
               <div key={label}>
                 <span>{label}</span>
-                <strong>
-                  {i === 3
-                    ? `${((100 * stats.normal) / stats.count).toFixed(1)}%`
-                    : `${[stats.min, stats.mean, stats.max][i]!.toFixed(1)}°C`}
-                </strong>
+                <strong>{value}</strong>
               </div>
             ))}
           </div>
@@ -104,11 +145,7 @@ export function AnalysisPanel({
             </>
           ) : (
             <div className="temp-bands">
-              {[
-                { name: '低于下限', count: stats.low, barColor: 'var(--info)' },
-                { name: '合规', count: stats.normal, barColor: 'var(--success)' },
-                { name: '高于上限', count: stats.high, barColor: 'var(--danger)' }
-              ].map(({ name, count, barColor }) => {
+              {tempBands.map(({ name, count, barColor }) => {
                 const share = (count / stats.count) * 100
                 return (
                   <div key={name}>
@@ -139,6 +176,7 @@ export function AnalysisPanel({
     </Card>
   )
 }
+
 const eventNames: Record<EventRecord['detail']['kind'], string> = {
   temperature_low: '低温告警',
   temperature_high: '高温告警',
@@ -158,6 +196,7 @@ export function AlertsPanel({
 }) {
   const [showAllAlerts, setShowAllAlerts] = useState(false)
   const visibleAlerts = showAllAlerts ? alerts : alerts.slice(0, 6)
+
   return (
     <Card
       id="alerts"
@@ -181,13 +220,8 @@ export function AlertsPanel({
           className="event-timeline"
           items={visibleAlerts.map(({ record: event }) => {
             const kind = event.detail.kind
-            const color = kind.includes('recovered')
-              ? 'green'
-              : kind === 'temperature_low'
-                ? 'blue'
-                : 'red'
             return {
-              color,
+              color: getEventColor(kind),
               content: (
                 <div className="event-entry">
                   <strong>{eventNames[kind]}</strong>
@@ -205,6 +239,7 @@ export function AlertsPanel({
     </Card>
   )
 }
+
 export function SamplesPanel({
   samples,
   displayedBatch,
@@ -246,26 +281,25 @@ export function SamplesPanel({
             <span>序号</span>
           </div>
           {samples.slice(0, 8).map(({ record: sample }) => {
-            const doorText =
-              sample.door === 'open' ? '已打开' : sample.door === 'closed' ? '已关闭' : '异常'
-            const storageTag =
-              sample.storage === 'ok'
-                ? { label: '正常', color: 'success' as const }
-                : sample.storage === 'full'
-                  ? { label: '已满', color: 'warning' as const }
-                  : { label: '异常', color: 'error' as const }
+            const storageTag = getStorageTag(sample.storage)
             const tempAria = sample.temperature.status === 'not_due' ? '未到测温周期' : undefined
+            const tempClassName =
+              sample.temperature.status === 'failed'
+                ? ' sample-error'
+                : sample.temperature.status === 'not_due'
+                  ? ' sample-muted'
+                  : ''
             return (
               <div className="sample-row" key={`${sample.bootId}-${sample.seq}`}>
                 <span className="sample-time tabular-nums">{formatTime(sample.atMs)}</span>
                 <span
-                  className={`sample-temp tabular-nums${sample.temperature.status === 'failed' ? ' sample-error' : sample.temperature.status === 'not_due' ? ' sample-muted' : ''}`}
+                  className={`sample-temp tabular-nums${tempClassName}`}
                   title={tempAria}
                   aria-label={tempAria}
                 >
-                  {tempLabel(sample.temperature)}
+                  {formatTemperatureLabel(sample.temperature)}
                 </span>
-                <span className="sample-door">{doorText}</span>
+                <span className="sample-door">{getDoorText(sample.door)}</span>
                 <span className="sample-storage">
                   <Tag variant="filled" color={storageTag.color}>
                     {storageTag.label}
@@ -285,6 +319,7 @@ export function SamplesPanel({
     </Card>
   )
 }
+
 function PanelTitle({ title, subtitle }: { title: string; subtitle: string }) {
   return (
     <div className="panel-title">
