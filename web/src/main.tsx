@@ -1,6 +1,14 @@
+/*
+ * 冷链追踪监控页面应用入口（浏览器与 Android WebView 共用）。
+ *
+ * 页面结构：
+ * - 顶栏：品牌标题 + 实时采样新鲜度指示（历史已结束批次切换为“历史批次”标签）
+ * - 批次管理条（BatchControl）：实时设备在线状态与开始/切换/结束运输批次操作
+ * - 顶部四项核心指标卡（DeviceMetrics）：温度、温控告警、门磁、设备本地存储状态
+ * - 主数据区：温度趋势/分布分析面板（AnalysisPanel）、告警时间轴（AlertsPanel）与近期采样表（SamplesPanel）
+ */
+
 import { ReloadOutlined } from '@ant-design/icons'
-import { DeviceMetrics } from './DeviceMetrics'
-import { AnalysisPanel, AlertsPanel, SamplesPanel } from './OverviewPanels'
 import {
   Alert,
   Badge,
@@ -18,29 +26,32 @@ import {
 import zhCN from 'antd/locale/zh_CN'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { reportStatus } from './reportStatus'
-import './style.css'
-
 import { api, type LatestResponse } from './api'
-import { useOverview } from './useOverview'
 import { BatchControl } from './BatchControl'
+import { DeviceMetrics } from './DeviceMetrics'
+import { AnalysisPanel, AlertsPanel, SamplesPanel } from './OverviewPanels'
+import { reportStatus } from './reportStatus'
+import { useOverview } from './useOverview'
+import './style.css'
 
 const { Header, Content } = Layout
 const { Title } = Typography
 
 const fontFamily = 'system-ui, "Microsoft YaHei", sans-serif'
 
+// 跟随系统明暗色偏好自动切换 Ant Design 主题算法
 function usePrefersDark() {
   const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
   useEffect(() => {
-    const query = window.matchMedia('(prefers-color-scheme: dark)')
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
     const onChange = (event: MediaQueryListEvent) => setDark(event.matches)
-    query.addEventListener('change', onChange)
-    return () => query.removeEventListener('change', onChange)
+    mediaQuery.addEventListener('change', onChange)
+    return () => mediaQuery.removeEventListener('change', onChange)
   }, [])
   return dark
 }
 
+// 顶栏实时上报状态指示器：每秒更新“上次接收 X 秒前”并结合采样时间判断新鲜度
 function ReportStatus({ latest, failed }: { latest: LatestResponse; failed: boolean }) {
   const receivedAt = latest?.latest.receivedAtMs
   const [now, setNow] = useState(Date.now)
@@ -49,15 +60,17 @@ function ReportStatus({ latest, failed }: { latest: LatestResponse; failed: bool
     const timer = window.setInterval(tick, 1000)
     return () => window.clearInterval(timer)
   }, [])
-  const age = receivedAt == null ? null : Math.max(0, Math.floor((now - receivedAt) / 1000))
+
+  const ageSec = receivedAt == null ? null : Math.max(0, Math.floor((now - receivedAt) / 1000))
   const [label, status] = reportStatus(now, receivedAt, latest?.latest.record.atMs, failed)
+
   return (
     <div className="sync-indicator" aria-live="polite">
       <Badge status={status} />
       <span className="sync-label">{label}</span>
-      {age != null && (
+      {ageSec != null && (
         <span className="sync-age">
-          上次接收 {age < 60 ? `${age} 秒` : `${Math.floor(age / 60)} 分钟`}前
+          上次接收 {ageSec < 60 ? `${ageSec} 秒` : `${Math.floor(ageSec / 60)} 分钟`}前
         </span>
       )}
     </div>
@@ -68,6 +81,7 @@ function App() {
   const dark = usePrefersDark()
   const [minutes, setMinutes] = useState(3)
   const [selectedBatch, setSelectedBatch] = useState('')
+
   const {
     batches,
     selected,
@@ -82,8 +96,10 @@ function App() {
     refresh,
     resetWindow
   } = useOverview(selectedBatch, minutes)
+
   const displayedBatch = selectedBatch || selected?.batchId
   const historical = selected?.status === 'closed'
+
   return (
     <ConfigProvider
       locale={zhCN}
@@ -152,6 +168,7 @@ function App() {
             </div>
 
             {api && <BatchControl refresh={() => void refresh()} />}
+
             {error && (
               <Alert
                 className="notice"

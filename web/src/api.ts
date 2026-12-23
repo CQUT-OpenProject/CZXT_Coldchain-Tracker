@@ -1,21 +1,32 @@
+/*
+ * 前端 API 客户端与 Zod 运行时响应契约校验层。
+ *
+ * 所有来自 Worker 的响应均经过严格 Zod strictObject 校验，
+ * 避免后端返回字段漂移或异常数据时在界面层静默显示错误温度。
+ */
+
 import { z } from 'zod'
 
 const deviceId = (import.meta.env.VITE_DEVICE_ID ?? '').trim()
 export const api = deviceId ? `/api/v1/devices/${encodeURIComponent(deviceId)}` : ''
-const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
-const uint = z.int().nonnegative()
-const time = uint.nullable()
-const base = {
+
+// 基础字段 Schema 定义
+const idSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
+const uintSchema = z.int().nonnegative()
+const nullableTimeSchema = uintSchema.nullable()
+
+const commonRecordFields = {
   deviceId: z.literal(deviceId),
-  batchId: id,
-  bootId: id,
-  atMs: time,
-  volumeId: id,
-  uptimeMs: uint
+  batchId: idSchema,
+  bootId: idSchema,
+  atMs: nullableTimeSchema,
+  volumeId: idSchema,
+  uptimeMs: uintSchema
 }
-const sample = z.strictObject({
-  ...base,
-  seq: uint,
+
+const sampleSchema = z.strictObject({
+  ...commonRecordFields,
+  seq: uintSchema,
   temperature: z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('valid'), valueC: z.number() }),
     z.strictObject({ status: z.enum(['not_due', 'failed']), valueC: z.null() })
@@ -26,99 +37,120 @@ const sample = z.strictObject({
   highC: z.number(),
   storage: z.enum(['ok', 'full', 'error'])
 })
-const event = z.strictObject({
-  ...base,
-  eventSeq: uint,
+
+const eventSchema = z.strictObject({
+  ...commonRecordFields,
+  eventSeq: uintSchema,
   detail: z.union([
     z.strictObject({ kind: z.enum(['storage_full', 'storage_recovered']) }),
     z.strictObject({
       kind: z.enum(['temperature_low', 'temperature_high', 'temperature_recovered']),
-      sampleSeq: uint,
+      sampleSeq: uintSchema,
       valueC: z.number(),
       lowC: z.number(),
       highC: z.number()
     })
   ])
 })
-const metadata = { receivedAtMs: uint, source: z.literal('iotda') }
-const received = z.strictObject({ ...metadata, record: sample })
-const alert = z.strictObject({ ...metadata, record: event })
-const analysisStats = z.strictObject({
-  count: uint,
-  low: uint,
-  normal: uint,
-  high: uint,
-  failed: uint,
+
+const receivedMeta = { receivedAtMs: uintSchema, source: z.literal('iotda') }
+const receivedSampleSchema = z.strictObject({ ...receivedMeta, record: sampleSchema })
+const receivedAlertSchema = z.strictObject({ ...receivedMeta, record: eventSchema })
+
+const analysisStatsSchema = z.strictObject({
+  count: uintSchema,
+  low: uintSchema,
+  normal: uintSchema,
+  high: uintSchema,
+  failed: uintSchema,
   min: z.number().nullable(),
   max: z.number().nullable(),
   mean: z.number().nullable()
 })
-const trendPoint = z.strictObject({ atMs: uint, valueC: z.number().nullable() })
-const analysis = z.strictObject({
-  stats: analysisStats,
-  series: z.array(trendPoint),
-  recent: z.array(received)
+
+const trendPointSchema = z.strictObject({ atMs: uintSchema, valueC: z.number().nullable() })
+
+const analysisSchema = z.strictObject({
+  stats: analysisStatsSchema,
+  series: z.array(trendPointSchema),
+  recent: z.array(receivedSampleSchema)
 })
-const latest = z
+
+const latestSchema = z
   .strictObject({
-    latest: received,
+    latest: receivedSampleSchema,
     lastValid: z
-      .strictObject({ ...metadata, bootId: id, seq: uint, atMs: time, valueC: z.number() })
+      .strictObject({
+        ...receivedMeta,
+        bootId: idSchema,
+        seq: uintSchema,
+        atMs: nullableTimeSchema,
+        valueC: z.number()
+      })
       .nullable()
   })
   .nullable()
-const batch = z.strictObject({
+
+const batchSchema = z.strictObject({
   deviceId: z.literal(deviceId),
-  batchId: id,
+  batchId: idSchema,
   status: z.enum(['active', 'closed']),
-  startedAtMs: time,
-  endedAtMs: time
+  startedAtMs: nullableTimeSchema,
+  endedAtMs: nullableTimeSchema
 })
-const operation = z.object({
+
+const operationSchema = z.object({
   operationId: z.string().regex(/^[a-f0-9]{32}$/),
-  expectedVersion: uint,
-  batchId: id.nullable(),
+  expectedVersion: uintSchema,
+  batchId: idSchema.nullable(),
   status: z.enum(['pending', 'uncertain', 'applied', 'expired']),
-  submitted: uint,
-  expiresAtMs: uint,
-  effectiveAtMs: time,
+  submitted: uintSchema,
+  expiresAtMs: uintSchema,
+  effectiveAtMs: nullableTimeSchema,
   sent: z.boolean().optional()
 })
-const state = z.strictObject({
+
+const stateSchema = z.strictObject({
   online: z.boolean(),
   writable: z.boolean(),
-  remainingMs: uint.max(25000),
-  batchId: id.nullable(),
-  version: uint,
-  last: operation.nullable()
+  remainingMs: uintSchema.max(25000),
+  batchId: idSchema.nullable(),
+  version: uintSchema,
+  last: operationSchema.nullable()
 })
-export type DeviceState = z.infer<typeof state> & { until: number }
-export type LatestResponse = z.infer<typeof latest>
-type Batch = z.infer<typeof batch>
-type SampleRecord = z.infer<typeof sample>
-export type EventRecord = z.infer<typeof event>
+
+export type DeviceState = z.infer<typeof stateSchema> & { until: number }
+export type LatestResponse = z.infer<typeof latestSchema>
+type Batch = z.infer<typeof batchSchema>
+type SampleRecord = z.infer<typeof sampleSchema>
+export type EventRecord = z.infer<typeof eventSchema>
 export type Temperature = SampleRecord['temperature']
 export type Received<T> = { record: T; receivedAtMs: number; source: 'iotda' }
-export type Analysis = z.infer<typeof analysis>
+export type Analysis = z.infer<typeof analysisSchema>
 
 export class ApiError extends Error {}
 
+// 通用 JSON 请求封装：合并调用方取消信号与 15 秒超时，并对响应执行严格 Schema 校验。
 async function request<T>(path: string, schema: z.ZodType<T>, signal: AbortSignal, body?: string) {
   const response = await fetch(api + path, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
     cache: 'no-store',
     ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body } : {})
   })
+
   if (!response.ok) {
     const json: unknown = await response.json().catch((cause: unknown) => {
       if (cause instanceof SyntaxError) return undefined
       throw cause
     })
-    const error = z.object({ error: z.object({ message: z.string() }) }).safeParse(json)
+    const parsedError = z.object({ error: z.object({ message: z.string() }) }).safeParse(json)
     throw new ApiError(
-      error.success ? error.data.error.message : '服务请求失败 (' + response.status + ')'
+      parsedError.success
+        ? parsedError.data.error.message
+        : '服务请求失败 (' + response.status + ')'
     )
   }
+
   let json: unknown
   try {
     json = await response.json()
@@ -126,45 +158,55 @@ async function request<T>(path: string, schema: z.ZodType<T>, signal: AbortSigna
     if (!(cause instanceof SyntaxError)) throw cause
     throw new ApiError('服务器数据格式异常，请刷新', { cause })
   }
-  const data = schema.safeParse(json)
-  if (!data.success) throw new ApiError('服务器数据格式异常，请刷新', { cause: data.error })
-  return data.data
+
+  const parsed = schema.safeParse(json)
+  if (!parsed.success) throw new ApiError('服务器数据格式异常，请刷新', { cause: parsed.error })
+  return parsed.data
 }
-async function pages<T>(path: string, item: z.ZodType<T>, signal: AbortSignal) {
-  const schema = z.strictObject({
-    items: z.array(item),
+
+// 沿着后端返回的 nextCursor 自动拉取全部分页，并用 seen 集合防止异常重复游标引起死循环。
+async function fetchAllPages<T>(path: string, itemSchema: z.ZodType<T>, signal: AbortSignal) {
+  const pageSchema = z.strictObject({
+    items: z.array(itemSchema),
     nextCursor: z
       .string()
       .regex(/^[A-Za-z0-9_-]{1,512}$/)
       .nullable()
   })
+
   const rows: T[] = []
-  const seen = new Set<string>()
-  let cursor = ''
+  const seenCursors = new Set<string>()
+  let cursorQuery = ''
+
   do {
-    const page = await request(path + cursor, schema, signal)
+    const page = await request(path + cursorQuery, pageSchema, signal)
     rows.push(...page.items)
-    cursor = page.nextCursor ? '&cursor=' + page.nextCursor : ''
-    if (seen.has(cursor)) throw new Error('分页游标重复')
-    seen.add(cursor)
-  } while (cursor)
+    cursorQuery = page.nextCursor ? '&cursor=' + page.nextCursor : ''
+    if (seenCursors.has(cursorQuery)) throw new Error('分页游标重复')
+    seenCursors.add(cursorQuery)
+  } while (cursorQuery)
+
   return rows
 }
 
+// 读取设备实时在线与批次控制状态，并按请求发起时刻折算本地在线截止时间戳 until。
 export async function readState(signal: AbortSignal) {
-  const start = Date.now()
-  const data = await request('/state', state, signal)
-  return { ...data, until: start + data.remainingMs }
+  const startedAt = Date.now()
+  const data = await request('/state', stateSchema, signal)
+  return { ...data, until: startedAt + data.remainingMs }
 }
+
+// 提交开始/切换/结束运输批次指令（自动生成 32 位小写十六进制幂等 operationId）。
 export function submit(expectedVersion: number, batchId: string | null) {
   const operationId = crypto.randomUUID().replaceAll('-', '')
   return request(
     '/operations',
-    operation,
+    operationSchema,
     AbortSignal.timeout(12000),
     JSON.stringify({ operationId, expectedVersion, batchId })
   )
 }
+
 type Overview = {
   batches: Batch[]
   selected: Batch | undefined
@@ -173,6 +215,7 @@ type Overview = {
   alerts: Received<EventRecord>[]
   windowEnd: number
 }
+
 export const emptyOverview: Overview = {
   batches: [],
   selected: undefined,
@@ -185,38 +228,46 @@ export const emptyOverview: Overview = {
   alerts: [],
   windowEnd: 0
 }
+
+// 汇总看板一屏所需的全部数据：批次列表、最新状态、窗口聚合曲线以及告警时间轴。
 export async function readOverview(
   selection: string,
   minutes: number,
   signal: AbortSignal
 ): Promise<Overview> {
-  const batches = await pages('/batches?limit=200', batch, signal)
+  const batches = await fetchAllPages('/batches?limit=200', batchSchema, signal)
   const selected = selection
     ? batches.find((b) => b.batchId === selection)
     : (batches.find((b) => b.status === 'active') ?? batches[0])
+
   if (!selected) {
     if (selection) throw new Error('所选批次不存在')
     return emptyOverview
   }
+
   const batchId = selected.batchId
-  const current = await request('/latest?batchId=' + batchId, latest, signal)
+  const current = await request('/latest?batchId=' + batchId, latestSchema, signal)
+  // 已结束批次以结束时刻为窗口右边界，进行中批次以当前时刻为窗口右边界
   const windowEnd = selected.endedAtMs ?? Date.now()
-  const query =
+  const rangeQuery =
     '?batchId=' +
     batchId +
     '&fromMs=' +
     Math.max(0, windowEnd + 1 - minutes * 60000) +
     '&toMs=' +
     (windowEnd + 1)
+
   const [summary, alerts] = await Promise.all([
-    request('/analysis' + query, analysis, signal),
-    pages('/alerts' + query + '&limit=200', alert, signal)
+    request('/analysis' + rangeQuery, analysisSchema, signal),
+    fetchAllPages('/alerts' + rangeQuery + '&limit=200', receivedAlertSchema, signal)
   ])
-  if (
+
+  // 二次核对返回记录归属同一批次，防止切换瞬间串批
+  const batchMismatch =
     (current && current.latest.record.batchId !== batchId) ||
-    [...summary.recent, ...alerts].some((r) => r.record.batchId !== batchId)
-  )
-    throw new Error('批次不匹配')
+    [...summary.recent, ...alerts].some((item) => item.record.batchId !== batchId)
+  if (batchMismatch) throw new Error('批次不匹配')
+
   return {
     batches,
     selected,

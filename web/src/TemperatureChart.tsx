@@ -1,3 +1,9 @@
+/*
+ * 温度趋势折线图组件（Recharts）：
+ * - 纵轴按 0.1 ℃ 整数倍计算 5 档等距刻度，避免小温差时四舍五入产生重复标签；
+ * - 后端在缺测超过 4.5s 或跨重启处插入 valueC: null，Line 默认不连接空值，如实呈现曲线断点。
+ */
+
 import {
   CartesianGrid,
   Line,
@@ -57,13 +63,14 @@ export default function TemperatureChart({
   endMs: number
   dark?: boolean
 }) {
-  // 按 0.1 度整数计算刻度，避免四舍五入后相邻标签重复。
+  // 按 0.1 ℃ 定点整数计算纵轴 5 个等距刻度，避免浮点误差导致相邻标签重复
   const tenths = data.flatMap(({ valueC }) => (valueC == null ? [] : [Math.round(valueC * 10)]))
-  const min = tenths.length ? Math.min(...tenths) : 0
-  const max = tenths.length ? Math.max(...tenths) : 0
-  const step = Math.max(1, Math.ceil((max - min) / 4))
-  const start = Math.floor((min + max) / 2) - 2 * step
-  const ticks = Array.from({ length: 5 }, (_, i) => (start + i * step) / 10)
+  const minTenths = tenths.length ? Math.min(...tenths) : 0
+  const maxTenths = tenths.length ? Math.max(...tenths) : 0
+  const stepTenths = Math.max(1, Math.ceil((maxTenths - minTenths) / 4))
+  const startTenths = Math.floor((minTenths + maxTenths) / 2) - 2 * stepTenths
+  const yTicks = Array.from({ length: 5 }, (_, i) => (startTenths + i * stepTenths) / 10)
+  const xTicks = Array.from({ length: 7 }, (_, i) => startMs + (i * (endMs - startMs)) / 6)
 
   const lineColor = dark ? '#5a9aff' : '#165dc8'
   const gridColor = dark ? '#38383a' : '#e5e5ea'
@@ -74,7 +81,7 @@ export default function TemperatureChart({
   const dotStroke = dark ? '#1c1c1e' : '#ffffff'
 
   const summary = tenths.length
-    ? `温度趋势图，共 ${tenths.length} 个有效读数，范围 ${(min / 10).toFixed(1)} 至 ${(max / 10).toFixed(1)} 摄氏度`
+    ? `温度趋势图，共 ${tenths.length} 个有效读数，范围 ${(minTenths / 10).toFixed(1)} 至 ${(maxTenths / 10).toFixed(1)} 摄氏度`
     : '温度趋势图，暂无有效读数'
 
   return (
@@ -91,7 +98,7 @@ export default function TemperatureChart({
             type="number"
             scale="time"
             domain={[startMs, endMs]}
-            ticks={Array.from({ length: 7 }, (_, i) => startMs + (i * (endMs - startMs)) / 6)}
+            ticks={xTicks}
             interval="preserveStartEnd"
             tickLine={false}
             axisLine={false}
@@ -100,8 +107,8 @@ export default function TemperatureChart({
             tick={<TimeTick dark={dark} />}
           />
           <YAxis
-            domain={[ticks[0], ticks[4]]}
-            ticks={ticks}
+            domain={[yTicks[0], yTicks[4]]}
+            ticks={yTicks}
             tickFormatter={(value: number) => value.toFixed(1)}
             tickLine={false}
             axisLine={false}
