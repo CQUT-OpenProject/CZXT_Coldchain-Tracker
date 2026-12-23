@@ -30,11 +30,20 @@ import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
+/**
+ * 冷链监控移动端主界面（原生 WebView 容器）。
+ *
+ * 安全与稳定性设计：
+ * 1. 同源白名单限制：仅允许加载构建期通过 -PwebUrl 注入的受信任 HTTPS 源，拦截一切外部跳转和子资源请求。
+ * 2. 禁用本地文件/内容访问与混合内容，遇到 SSL 证书错误直接中止加载。
+ * 3. 容错恢复：捕获 WebView 渲染进程异常退出（onRenderProcessGone），销毁旧实例并重建，引导用户一键重试。
+ */
 class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
-    private val back = object : OnBackPressedCallback(false) {
+    private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = webView.goBack()
     }
+
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
     private lateinit var errorPanel: LinearLayout
@@ -49,9 +58,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val configured = getString(R.string.web_url).trim()
-        trustedOrigin = httpsOrigin(configured)
-        if (trustedOrigin != null) trustedUrl = configured
+        // 校验构建期注入的页面地址必须为合法 HTTPS 源
+        val configuredUrl = getString(R.string.web_url).trim()
+        trustedOrigin = httpsOrigin(configuredUrl)
+        if (trustedOrigin != null) {
+            trustedUrl = configuredUrl
+        }
+
         enableEdgeToEdge()
         root = FrameLayout(this)
         root.setBackgroundColor(Color.WHITE)
@@ -81,7 +94,7 @@ class MainActivity : ComponentActivity() {
         )
 
         setContentView(root)
-        onBackPressedDispatcher.addCallback(this, back)
+        onBackPressedDispatcher.addCallback(this, backCallback)
         configureWebView()
 
         val initialUrl = trustedUrl
@@ -95,6 +108,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // 构建居中错误提示面板（含一键重试按钮）
     private fun buildErrorPanel(): LinearLayout {
         val pad = dp(24)
         val panel = LinearLayout(this).apply {
@@ -130,10 +144,12 @@ class MainActivity : ComponentActivity() {
         return panel
     }
 
+    // 创建并加固 WebView 实例（仅开启 React 看板所需的 JS 与 DOM Storage，禁用文件访问与混合内容）
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
         webView = WebView(this)
         root.addView(webView, 0)
+
         with(webView.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -141,6 +157,7 @@ class MainActivity : ComponentActivity() {
             allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
+
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 progressBar.progress = newProgress
@@ -152,6 +169,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private inner class TrackerClient : WebViewClient() {
+        // 渲染进程异常崩溃时自动清理并重建 WebView，防止应用直接闪退或白屏卡死
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             if (view !== webView) return true
             destroyBrowser()
@@ -161,9 +179,10 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-            back.isEnabled = view.canGoBack()
+            backCallback.isEnabled = view.canGoBack()
         }
 
+        // 拦截所有非受信任同源的子资源请求，直接返回 403
         override fun shouldInterceptRequest(
             view: WebView,
             request: WebResourceRequest,
@@ -172,6 +191,7 @@ class MainActivity : ComponentActivity() {
             return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), null)
         }
 
+        // 禁止主框架导航跳转到外部非同源地址
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
             val uri = request?.url ?: return true
             return !isTrustedUri(uri)
@@ -194,7 +214,7 @@ class MainActivity : ComponentActivity() {
         override fun onPageFinished(view: WebView?, url: String?) {
             progressBar.visibility = View.GONE
             if (!mainFrameFailed) hideError()
-            back.isEnabled = webView.canGoBack()
+            backCallback.isEnabled = webView.canGoBack()
         }
 
         override fun onReceivedError(
@@ -225,6 +245,7 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        // 严禁忽略证书校验错误：强制调用 handler.cancel() 中止连接
         override fun onReceivedSslError(
             view: WebView?,
             handler: SslErrorHandler?,
@@ -264,6 +285,7 @@ class MainActivity : ComponentActivity() {
         webView.visibility = View.VISIBLE
     }
 
+    // 适配全面屏状态栏、导航栏与刘海屏安全区边距
     private fun applySystemBarInsets(view: View) {
         ViewCompat.setOnApplyWindowInsetsListener(view) { target, insets ->
             val mask = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -284,7 +306,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun destroyBrowser() {
-        back.isEnabled = false
+        backCallback.isEnabled = false
         root.removeView(webView)
         webView.destroy()
     }
