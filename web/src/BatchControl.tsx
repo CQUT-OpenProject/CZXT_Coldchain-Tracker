@@ -5,16 +5,58 @@
  * - 提交时携带乐观锁 expectedVersion，防止多人并发操作或设备状态变化引起覆盖。
  */
 
-import { Button, Input, Modal, Space, Tag } from 'antd'
-import { useState, useEffect } from 'react'
-import { ApiError, submit, readState, type DeviceState } from './api'
+import { ArrowRightOutlined } from '@ant-design/icons'
+import { Button, Input, Modal } from 'antd'
+import { useEffect, useState } from 'react'
+import { ApiError, readState, submit, type DeviceState } from './api'
 
-const OPERATION_STATUS_LABELS = {
-  pending: '等待设备确认',
-  uncertain: '状态待核实',
-  applied: '设备已确认',
-  expired: '操作未生效'
-} as const
+const RESERVED_BATCH_NAMES = ['board-diagnostics', 'host-diagnostics']
+
+function getBatchValidationHint(name: string, currentBatchId: string | null | undefined) {
+  if (!name) return ''
+  if (RESERVED_BATCH_NAMES.includes(name)) return '该编号为系统诊断保留名称，请更换其他编号'
+  if (currentBatchId && name === currentBatchId) return '新批次编号不能与当前在途批次相同'
+  if (!/^[A-Za-z0-9_-]{1,24}$/.test(name)) return '请使用 1–24 位英文字母、数字、下划线或短横线'
+  return ''
+}
+
+function renderOperationFeedback(lastOp: NonNullable<DeviceState['last']>) {
+  const target = lastOp.batchId
+  switch (lastOp.status) {
+    case 'pending':
+      return target ? (
+        <>
+          等待设备确认切换至 <code className="inline-code">{target}</code>
+        </>
+      ) : (
+        '等待设备确认结束运输'
+      )
+    case 'uncertain':
+      return target ? (
+        <>
+          切换至 <code className="inline-code">{target}</code> 状态待设备回报核实
+        </>
+      ) : (
+        '结束运输状态待设备回报核实'
+      )
+    case 'applied':
+      return target ? (
+        <>
+          设备已确认切换至 <code className="inline-code">{target}</code>
+        </>
+      ) : (
+        '设备已确认结束运输'
+      )
+    case 'expired':
+      return target ? (
+        <>
+          切换至 <code className="inline-code">{target}</code> 超时未生效
+        </>
+      ) : (
+        '结束运输指令超时未生效'
+      )
+  }
+}
 
 export function BatchControl({ refresh }: { refresh: () => void }) {
   const [device, setDevice] = useState<DeviceState>()
@@ -70,9 +112,8 @@ export function BatchControl({ refresh }: { refresh: () => void }) {
   const hasPendingOp = lastOp?.status === 'pending' || lastOp?.status === 'uncertain'
   const canSubmit = online && Boolean(device?.writable) && !hasPendingOp && !busy
 
-  const isBatchNameValid =
-    /^[A-Za-z0-9_-]{1,24}$/.test(name) &&
-    !['board-diagnostics', 'host-diagnostics', device?.batchId].includes(name)
+  const validationHint = getBatchValidationHint(name, device?.batchId)
+  const isBatchNameValid = Boolean(name) && !validationHint
 
   const openConfirmModal = (targetBatch: string | null) => {
     if (device && canSubmit) {
@@ -106,57 +147,79 @@ export function BatchControl({ refresh }: { refresh: () => void }) {
     }
   }
 
-  const lastStatusText = lastOp ? OPERATION_STATUS_LABELS[lastOp.status] : ''
-  const feedback =
-    notice ||
-    (online && !device?.writable
-      ? '设备存储暂不可写'
-      : lastStatusText
-        ? `${lastStatusText} · ${lastOp?.batchId ?? '结束运输'}`
-        : '')
+  const feedbackNode = notice ? (
+    <span>{notice}</span>
+  ) : online && !device?.writable ? (
+    <span>设备本地存储暂不可写，无法变更批次</span>
+  ) : lastOp ? (
+    renderOperationFeedback(lastOp)
+  ) : null
 
-  const tripHeading = !device
-    ? '设备状态未知'
-    : device.batchId
-      ? `运输中 · ${device.batchId}`
-      : '暂无进行中的运输'
+  const onlineLabel = error || (online ? '设备在线' : '设备离线')
 
   return (
-    <section className="batch-control" aria-label="批次管理">
-      <div>
-        <Space wrap>
-          <Tag color={online ? 'success' : 'default'}>
-            {error || (online ? '设备在线' : '设备离线')}
-          </Tag>
-          <strong>{tripHeading}</strong>
-        </Space>
-        {feedback && (
-          <div role="status" className="batch-feedback">
-            {feedback}
+    <section className="trip-strip" aria-label="批次管理">
+      <div className="trip-strip-main">
+        <div className="trip-strip-status">
+          <span className={`online-pill ${online ? 'is-online' : 'is-offline'}`}>
+            <span className="online-dot" aria-hidden="true" />
+            <span>{onlineLabel}</span>
+          </span>
+
+          <div className="trip-active-info">
+            <span className="trip-active-caption">
+              {!device ? '当前状态' : device.batchId ? '当前在途批次' : '运输状态'}
+            </span>
+            <strong className="trip-active-value">
+              {!device ? '等待核实' : device.batchId ? device.batchId : '暂无进行中的运输'}
+            </strong>
           </div>
-        )}
+        </div>
+
+        <div className="trip-strip-controls">
+          <Input
+            className="trip-batch-input"
+            value={name}
+            disabled={!canSubmit}
+            allowClear
+            onChange={(e) => setName(e.target.value)}
+            aria-label="新批次编号"
+            maxLength={24}
+            placeholder="输入新批次编号"
+            aria-invalid={Boolean(validationHint)}
+            status={validationHint ? 'error' : undefined}
+          />
+          <div className="trip-strip-actions">
+            <Button
+              disabled={!canSubmit || !isBatchNameValid}
+              onClick={() => openConfirmModal(name)}
+            >
+              {device?.batchId ? '切换批次' : '开始运输'}
+            </Button>
+            {device?.batchId && (
+              <Button danger disabled={!canSubmit} onClick={() => openConfirmModal(null)}>
+                结束运输
+              </Button>
+            )}
+          </div>
+        </div>
       </div>
-      <Space wrap>
-        <Input
-          value={name}
-          disabled={!canSubmit}
-          onChange={(e) => setName(e.target.value)}
-          aria-label="新批次编号"
-          maxLength={24}
-          placeholder="新批次编号"
-          title="使用 1–24 位英文字母、数字、下划线或短横线"
-          aria-invalid={Boolean(name && !isBatchNameValid)}
-          status={name && !isBatchNameValid ? 'error' : undefined}
-        />
-        <Button disabled={!canSubmit || !isBatchNameValid} onClick={() => openConfirmModal(name)}>
-          {device?.batchId ? '切换批次' : '开始运输'}
-        </Button>
-        {device?.batchId && (
-          <Button danger disabled={!canSubmit} onClick={() => openConfirmModal(null)}>
-            结束运输
-          </Button>
-        )}
-      </Space>
+
+      {(feedbackNode || validationHint) && (
+        <div className="trip-strip-footer">
+          {feedbackNode && (
+            <div role="status" className={`batch-feedback ${hasPendingOp ? 'is-pending' : ''}`}>
+              {feedbackNode}
+            </div>
+          )}
+          {validationHint && (
+            <div role="alert" className="batch-validation-hint">
+              {validationHint}
+            </div>
+          )}
+        </div>
+      )}
+
       <Modal
         title="确认变更运输批次"
         open={Boolean(confirm)}
@@ -165,12 +228,28 @@ export function BatchControl({ refresh }: { refresh: () => void }) {
           if (!busy) setConfirm(undefined)
         }}
         confirmLoading={busy}
-        okButtonProps={{ disabled: !canSubmit || device?.version !== confirm?.version }}
+        okButtonProps={{
+          danger: confirm?.to === null,
+          disabled: !canSubmit || device?.version !== confirm?.version
+        }}
         okText="确认变更"
         cancelText="取消"
       >
-        <p>
-          {confirm?.from ?? '空闲'} → {confirm?.to ?? '结束运输'}
+        <div className="confirm-transition">
+          <div className="confirm-node">
+            <span>当前状态</span>
+            <strong>{confirm?.from ?? '空闲'}</strong>
+          </div>
+          <ArrowRightOutlined className="confirm-arrow" aria-hidden="true" />
+          <div className="confirm-node">
+            <span>目标状态</span>
+            <strong className={confirm?.to === null ? 'is-danger' : ''}>
+              {confirm?.to ?? '结束运输'}
+            </strong>
+          </div>
+        </div>
+        <p className="confirm-hint">
+          指令下发后，设备将封存当前日志卷并以 A/B 双区写入新状态，确认回报后正式生效。
         </p>
       </Modal>
     </section>
