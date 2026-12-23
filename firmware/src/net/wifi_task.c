@@ -22,9 +22,9 @@
 #include "cloud.h"
 #include "nv.h"
 
-#define PROFILE_NV_KEY 0x5cc1u
+#define PROFILE_NV_KEY 0x5cc2u
 
-// 持久化保存在用户 NV 中的两段原始校验帧（云凭据 CCI2 + 热点凭据 CCW1）
+// 持久化保存在用户 NV 中的两段原始校验帧（云凭据 CCP1 + 热点凭据 CCW1）
 typedef struct {
     char cloud[305];
     char wifi[WIFI_FRAME_MAX + 1];
@@ -63,10 +63,10 @@ static void persist_profile_to_nv(void)
     errcode_t rc = uapi_nv_read(PROFILE_NV_KEY, sizeof(verify_buf), &actual_len,
                                 (uint8_t *)&verify_buf);
 
-    // 仅允许写入空槽位或覆盖本程序写入的旧 CCI2 记录，防止误覆写其他 NV 项
+    // 仅允许写入空槽位或覆盖本程序写入的 CCP1 记录，防止误覆写其他 NV 项
     bool can_write = (rc == ERRCODE_NV_KEY_NOT_FOUND) ||
                      (rc == ERRCODE_SUCC && actual_len == sizeof(verify_buf) &&
-                      memcmp(verify_buf.cloud, "CCI2=", 5) == 0);
+                      memcmp(verify_buf.cloud, "CCP1=", 5) == 0);
     if (can_write) {
         rc = uapi_nv_write(PROFILE_NV_KEY, (const uint8_t *)&saved_frames, sizeof(saved_frames));
         if (rc == ERRCODE_SUCC) {
@@ -175,7 +175,7 @@ static void wait_for_provision(wifi_sta_config_stru *config)
         bool wifi_accepted = !is_wifi_ping && wifi_decode(rx_frame, rx_used, &credentials);
 
 #if COLDCHAIN_MQTT
-        bool is_profile_ping = frame_equals("CCI2?", 5);
+        bool is_profile_ping = frame_equals("CCP1?", 5);
         bool profile_decoded = profile_decode(rx_frame, rx_used, &saved_cloud_profile);
         if (profile_decoded) {
             permanent_mode = true;

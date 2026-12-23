@@ -87,9 +87,11 @@ class ProvisionTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as output, ThreadPoolExecutor(1) as executor:
                 result = executor.submit(sender["provision"], host.fileno(), b"wifi-frame\n", path, True)
                 with board.makefile("rb") as reader:
-                    self.assertEqual(reader.readline() + reader.readline(), b"\nCCI2?\n")
+                    self.assertEqual(reader.readline() + reader.readline(), b"\nCCP1?\n")
                     board.sendall(b"Coldchain: wifi=profile_ready\r\n")
-                    self.assertIn(b":dev_1:30313233:", reader.readline())
+                    frame = reader.readline()
+                    self.assertTrue(frame.startswith(b"CCP1="))
+                    self.assertIn(b":dev_1:30313233:", frame)
                     board.sendall(b"Coldchain: wifi=cloud_accepted\r\n")
                     self.assertEqual(reader.readline() + reader.readline(), b"\nCCW1?\n")
                     board.sendall(b"Coldchain: wifi=ready\r\n")

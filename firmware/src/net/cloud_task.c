@@ -636,7 +636,7 @@ bool cloud_provision(const char *line, size_t length)
     return true;
 }
 
-// 自主持久化（CCI2）启动：保存长期凭据、生成随机 bootId 并拉起 Cloud 任务自动 NTP 校时与重连。
+// 自主持久化（CCP1）启动：保存长期凭据、生成随机 bootId 并拉起 Cloud 任务自动 NTP 校时与重连。
 bool cloud_autostart(const CloudProfile *saved)
 {
     if (!enabled || provisioned || autonomous) {

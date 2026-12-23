@@ -1,6 +1,6 @@
 /*
  * 云端接入协议编解码模块：
- * 1. 串口配网帧解析：CCI1（临时派生密码）与 CCI2（持久化长期凭据）
+ * 1. 串口配网帧解析：CCI1（临时派生密码）与 CCP1（持久化长期凭据）
  * 2. NTP 授时响应校验与 UTC 毫秒换算
  * 3. MQTT 3.1.1 上行报文构造：CONNECT、PUBLISH（批量采样/即时事件/整卷 sealed/状态 state）、SUBSCRIBE
  * 4. MQTT 下行消息解析：整卷入库回执（CC1-<SHA-256>）与在线批次控制指令（B1）
@@ -142,10 +142,10 @@ bool cloud_decode(const char *line, size_t size, CloudLogin *login)
     return true;
 }
 
-// 解析 CCI2 持久化凭据帧：CCI2=<host>:<device>:<hex_secret>:<crc8>
+// 解析 CCP1 持久化凭据帧：CCP1=<host>:<device>:<hex_secret>:<crc8>
 bool profile_decode(const char *line, size_t size, CloudProfile *out)
 {
-    if (size < 16 || size > 304 || memcmp(line, "CCI2=", 5) != 0) {
+    if (size < 16 || size > 304 || memcmp(line, "CCP1=", 5) != 0) {
         return false;
     }
     if (!verify_frame_crc(line, size)) {

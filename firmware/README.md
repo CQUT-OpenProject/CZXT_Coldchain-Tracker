@@ -23,7 +23,7 @@ python3 tests/firmware/provision_test.py
 
 - **时序与状态机（`acquisition`）**：模拟 24 小时（86,400 秒）连续采集、30 s 完整周期含测温失败与告警跃迁、以及在 8 × 4 KiB LittleFS RAM 盘上的写入、写满通知与恢复校验。
 - **Flash 核验与掉电恢复（`flash_probe`）**：覆盖 5 分区错配拦截、只读挂载防写、4 批循环轮转、20 次写入途中模拟断电切割、A/B 双区批次切换与整卷墓碑回收。
-- **协议编解码（`wifi_frame`、`cloud_packet`、`verify.ts`）**：校验 `CCW1`/`CCI1`/`CCI2` 帧解析、NTP 校时、MQTT 封包与 `docs/api/schema.json` 契约一致性。
+- **协议编解码（`wifi_frame`、`cloud_packet`、`verify.ts`）**：校验 `CCW1`/`CCI1`/`CCP1` 帧解析、NTP 校时、MQTT 封包与 `docs/api/schema.json` 契约一致性。
 
 > 首次配置 CMake 会从 GitHub 下载 LittleFS v2.11.3 并校验 SHA-256。如需离线使用本地源码，可先执行：
 > `cmake -S tests/firmware -B build/host -DFETCHCONTENT_SOURCE_DIR_LITTLEFS=/path/to/littlefs`
@@ -66,7 +66,7 @@ python3 tests/firmware/provision_test.py
 | FOTA `0x21` | `0x270000` | `0x183000` | 升级预留（严禁占用） |
 | 用户保留区 `0x30` | `0x3F3000` | `0x8000` | LittleFS 日志专用（8 × 4 KiB） |
 | 崩溃记录 `0x11` | `0x3FB000` | `0x1000` | 系统崩溃转储 |
-| NV `0x10` | `0x3FC000` | `0x4000` | Wi-Fi/云端持久化凭据（键 `0x5cc1`） |
+| NV `0x10` | `0x3FC000` | `0x4000` | Wi-Fi/云端持久化凭据（键 `0x5cc2`） |
 
 ### 用户区 8 块空间分配与工作模式
 
@@ -87,11 +87,12 @@ python3 tests/firmware/provision_test.py
 # 仅临时配网（凭据驻留内存，重启后失效）
 COLDCHAIN_MQTT=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 
-# 持久化配网（取得 DHCP 后写入 NV 0x5cc1，支持独立供电自动重连与 NTP 校时）
+# 持久化配网（取得 DHCP 后写入 NV 0x5cc2，支持独立供电自动重连与 NTP 校时）
 COLDCHAIN_MQTT=1 COLDCHAIN_PERSIST=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 ```
 
 - 持久化模式下，设备上电预留 4 s 串口配网窗口；无人操作时自动读取 NV 凭据联网，依次尝试阿里云/腾讯云/国内公共 NTP 校时，按 UTC 小时派生 MQTT 密码并启用 TLS 证书时间与主机名校验。
+- 已配网设备升级后，使用同版本脚本重新执行一次持久化配网。待脚本输出 `profile_saved` 后重启，核对串口出现 `profile=restored` 并成功联网。新凭据写入 NV 键 `0x5cc2`，重配过程保留 LittleFS 日志。
 - 串口传输本身未加密，且 NV 加密默认关闭，请仅在可信物理连接下操作，勿泄露 `.env` 文件或 Flash 转储。
 
 ## 串口日志与台架校验

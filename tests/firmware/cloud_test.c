@@ -64,7 +64,7 @@ static bool capture_lines(const uint8_t *data, size_t size, char *receipt)
 
 static void test_autonomous(void)
 {
-    const char *body = "CCI2=lab.st1.iotda-device.cn-north-4.myhuaweicloud.com:dev_1:30313233";
+    const char *body = "CCP1=lab.st1.iotda-device.cn-north-4.myhuaweicloud.com:dev_1:30313233";
     char frame[305];
     size_t n = snprintf(frame, sizeof(frame), "%s:%08x", body,
                         (unsigned)(lfs_crc(UINT32_MAX, body, strlen(body)) ^ UINT32_MAX));

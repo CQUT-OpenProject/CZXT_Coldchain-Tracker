@@ -55,7 +55,7 @@ def cloud_frame(path, persist=False):
     if persist:
         if len(secret) > 64:
             raise SystemExit("IoTDA secret exceeds device capacity")
-        body = b"CCI2=" + b":".join([host, device, secret.hex().encode()])
+        body = b"CCP1=" + b":".join([host, device, secret.hex().encode()])
         return body + b":%08x\n" % zlib.crc32(body)
     now = time.time_ns() // 1_000_000
     hour = datetime.datetime.fromtimestamp(now / 1000, datetime.timezone.utc).strftime("%Y%m%d%H").encode()
@@ -69,7 +69,7 @@ def provision(fd, frame, cloud=None, persist=False):
     saved = False
     probe = b"\nCCI1?\n" if cloud else b"\nCCW1?\n"
     if persist and cloud:
-        probe = b"\nCCI2?\n"
+        probe = b"\nCCP1?\n"
     probes = 0
     next_probe = 0
     sent = False

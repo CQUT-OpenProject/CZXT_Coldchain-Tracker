@@ -29,7 +29,7 @@ void cloud_sample(const Sample *s);
 void cloud_event(const Event *e);
 
 /*
- * 持久化配网（CCI2）得到的长期设备凭据：
+ * 持久化配网（CCP1）得到的长期设备凭据：
  * 经 NV 保存后，设备上电可自动完成 NTP 校时与按小时 HMAC-SHA256 派生密码。
  */
 typedef struct {

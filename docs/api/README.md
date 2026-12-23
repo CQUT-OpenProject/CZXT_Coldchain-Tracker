@@ -2,6 +2,8 @@
 
 本文说明设备记录格式、公开查询 API、在线批次管理以及持久化整卷确认协议。正式 JSON Schema 见 [schema.json](schema.json)，配套测试样例见 [examples.json](examples.json)（仅供开发和测试校验，不作为运行期兜底数据）。
 
+设备通过串口 `CCP1` 帧配置长期云端凭据。帧的使用和升级后重配步骤见[固件配网说明](../../firmware/README.md#wi-fi-与-iotda-配网)。
+
 ## 查询接口
 
 所有查询接口均使用 `GET`，统一前缀为 `/api/v1/devices/{deviceId}`，响应类型为 `application/json`。
