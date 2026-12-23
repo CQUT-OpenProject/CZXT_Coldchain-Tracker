@@ -9,8 +9,7 @@
     {
       "binding": "DB",
       "database_name": "coldchain-tracker",
-      "database_id": "00000000-0000-0000-0000-000000000000",
-      "migrations_dir": "worker/migrations"
+      "database_id": "00000000-0000-0000-0000-000000000000"
     }
   ]
 }

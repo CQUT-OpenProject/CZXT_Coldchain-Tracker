@@ -59,7 +59,7 @@ flowchart LR
 | ----------- | -------------------------------------------------------------------------- |
 | `firmware/` | H3863 固件源码、板级 GPIO 驱动、LittleFS 存储卷、Docker 交叉编译与烧录工具 |
 | `iotda/`    | 华为云 IoTDA 规则配置、上下行消息鉴权与链路诊断说明                        |
-| `worker/`   | Cloudflare Workers（Hono）查询 API、IoTDA 回调验签、D1 建表迁移与整卷确认  |
+| `worker/`   | Cloudflare Workers（Hono）查询 API、IoTDA 回调验签、D1 初始化与整卷确认    |
 | `web/`      | React + Ant Design 监控看板源码（与 Android WebView 共用）                 |
 | `android/`  | Kotlin 原生 WebView 壳工程（仅加载受信任的 HTTPS 同源页面）                |
 | `docs/api/` | v1 接口说明、`schema.json`、`examples.json` 与整卷确认协议                 |
@@ -78,7 +78,7 @@ vp run typecheck
 vp run build
 
 # 2. 初始化本地 D1 并启动开发服务器（默认监听 127.0.0.1:5173）
-vp exec wrangler d1 migrations apply DB --local
+vp exec wrangler d1 execute DB --local --file worker/schema.sql
 vp exec wrangler d1 execute DB --local --command "INSERT INTO devices(device_id) VALUES ('demo-01')"
 VITE_DEVICE_ID=demo-01 vp run dev
 ```

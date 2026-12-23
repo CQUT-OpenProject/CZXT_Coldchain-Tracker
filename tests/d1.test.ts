@@ -1,4 +1,5 @@
-import { createTestHarness } from 'wrangler'
+import { readFile } from 'node:fs/promises'
+import { createTestHarness, unstable_splitSqlQuery } from 'wrangler'
 import { beforeAll, afterAll, beforeEach, describe, expect, test, vi } from 'vite-plus/test'
 import app from '../worker/src/index'
 import { parseRecord, storeRecords, InvalidRecord } from '../worker/src/records'
@@ -18,8 +19,9 @@ beforeAll(async () => {
   platform = createTestHarness({ workers: [{ configPath: './wrangler.jsonc' }] })
   await platform.listen()
   const worker = platform.getWorker()
-  await worker.applyD1Migrations('DB')
   db = (await worker.getEnv()).DB as D1Database
+  const schema = await readFile(new URL('../worker/schema.sql', import.meta.url), 'utf8')
+  await db.batch(unstable_splitSqlQuery(schema).map((sql) => db.prepare(sql)))
 })
 beforeEach(async () => {
   await db.exec(
