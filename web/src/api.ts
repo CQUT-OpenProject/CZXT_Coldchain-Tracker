@@ -121,7 +121,7 @@ const stateSchema = z.strictObject({
 
 export type DeviceState = z.infer<typeof stateSchema> & { until: number }
 export type LatestResponse = z.infer<typeof latestSchema>
-type Batch = z.infer<typeof batchSchema>
+export type Batch = z.infer<typeof batchSchema>
 type SampleRecord = z.infer<typeof sampleSchema>
 export type EventRecord = z.infer<typeof eventSchema>
 export type Temperature = SampleRecord['temperature']

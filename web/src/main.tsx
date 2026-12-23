@@ -2,31 +2,19 @@
  * 冷链追踪监控页面应用入口（浏览器与 Android WebView 共用）。
  *
  * 页面结构：
- * - 顶栏：品牌标题 + 实时采样新鲜度指示（历史已结束批次切换为“历史批次”标签）
- * - 批次管理条（BatchControl）：实时设备在线状态与开始/切换/结束运输批次操作
- * - 顶部四项核心指标卡（DeviceMetrics）：温度、温控告警、门磁、设备本地存储状态
- * - 主数据区：温度趋势/分布分析面板（AnalysisPanel）、告警时间轴（AlertsPanel）与近期采样表（SamplesPanel）
+ * - 吸顶工具栏：品牌识别 + 结构化批次选择器 + 采样新鲜度/历史只读状态 + 刷新操作
+ * - 关键系统警示与非对称 1+3 医疗温控主视窗（DeviceMetrics）：核心温度量规主卡 + 温控/门磁/存储状态矩阵
+ * - 实时运输批次控制台（BatchControl）：设备在线状态、在途批次、自然语言回执与变更指令
+ * - 主工作台：温度趋势/分布分析画布（AnalysisPanel）+ 含实测温度的告警检查器（AlertsPanel）
+ * - 追溯证据台：逐秒采样明细表与跨重启会话分界（SamplesPanel）
  */
 
-import { ReloadOutlined } from '@ant-design/icons'
-import {
-  Alert,
-  Badge,
-  Button,
-  Col,
-  ConfigProvider,
-  Layout,
-  Row,
-  Select,
-  Space,
-  Tag,
-  Typography,
-  theme
-} from 'antd'
+import { HistoryOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, Badge, Button, Col, ConfigProvider, Layout, Row, Select, theme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api, type LatestResponse } from './api'
+import { api, type Batch, type LatestResponse } from './api'
 import { BatchControl } from './BatchControl'
 import { DeviceMetrics } from './DeviceMetrics'
 import { AnalysisPanel, AlertsPanel, SamplesPanel } from './OverviewPanels'
@@ -35,7 +23,6 @@ import { useOverview } from './useOverview'
 import './style.css'
 
 const { Header, Content } = Layout
-const { Title } = Typography
 
 const fontFamily = 'system-ui, "Microsoft YaHei", sans-serif'
 
@@ -49,6 +36,25 @@ function usePrefersDark() {
     return () => mediaQuery.removeEventListener('change', onChange)
   }, [])
   return dark
+}
+
+// 医疗冷链精简识别图标（线性温度计 + 晶格意向）
+function BrandMark() {
+  return (
+    <span className="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
+        <path
+          d="M10 2.5a2 2 0 0 0-2 2v7.05a3.5 3.5 0 1 0 4 0V4.5a2 2 0 0 0-2-2Z"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="10" cy="14.2" r="1.6" fill="currentColor" />
+        <path d="M10 8.2v4.6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      </svg>
+    </span>
+  )
 }
 
 // 顶栏实时上报状态指示器：每秒更新“上次接收 X 秒前”并结合采样时间判断新鲜度
@@ -65,15 +71,28 @@ function ReportStatus({ latest, failed }: { latest: LatestResponse; failed: bool
   const [label, status] = reportStatus(now, receivedAt, latest?.latest.record.atMs, failed)
 
   return (
-    <div className="sync-indicator" aria-live="polite">
+    <div className={`sync-pill sync-pill-${status}`} aria-live="polite">
       <Badge status={status} />
       <span className="sync-label">{label}</span>
       {ageSec != null && (
-        <span className="sync-age">
-          上次接收 {ageSec < 60 ? `${ageSec} 秒` : `${Math.floor(ageSec / 60)} 分钟`}前
+        <span className="sync-age tabular-nums">
+          {ageSec < 60 ? `${ageSec} 秒前` : `${Math.floor(ageSec / 60)} 分钟前`}
         </span>
       )}
     </div>
+  )
+}
+
+function BatchOptionRow({ batch }: { batch: Batch }) {
+  const active = batch.status === 'active'
+  return (
+    <span className="batch-option-row">
+      <span className="batch-option-id">{batch.batchId}</span>
+      <span className={`batch-option-state ${active ? 'is-active' : 'is-closed'}`}>
+        {active && <span className="batch-option-dot" aria-hidden="true" />}
+        {active ? '进行中' : '已结束'}
+      </span>
+    </span>
   )
 }
 
@@ -99,6 +118,12 @@ function App() {
 
   const displayedBatch = selectedBatch || selected?.batchId
   const historical = selected?.status === 'closed'
+  const batchById = new Map(batches.map((b) => [b.batchId, b]))
+
+  // 从当前批次真实采样记录中提取温控上下限，供图表合规带与采样表高亮共用
+  const thresholdSource = latest?.latest.record ?? analysis.recent[0]?.record
+  const lowC = thresholdSource?.lowC
+  const highC = thresholdSource?.highC
 
   return (
     <ConfigProvider
@@ -113,62 +138,79 @@ function App() {
           borderRadius: 12,
           colorBgLayout: dark ? '#000000' : '#f1f4f8',
           colorBgContainer: dark ? '#1c1c1e' : '#ffffff',
+          colorBgElevated: dark ? '#2c2c2e' : '#ffffff',
           fontFamily
         },
         components: {
           Layout: {
             bodyBg: dark ? '#000000' : '#f1f4f8',
             headerBg: 'transparent'
+          },
+          Segmented: {
+            trackBg: dark ? '#2c2c2e' : '#e9e9ef',
+            itemSelectedBg: dark ? '#3a3a3c' : '#ffffff'
           }
         }
       }}
     >
       <Layout className="app-shell">
         <Header className="topbar">
-          <span className="topbar-brand">冷链追踪</span>
-          {historical ? (
-            <Tag>历史批次 · {displayedBatch}</Tag>
-          ) : (
-            <ReportStatus latest={latest} failed={Boolean(error)} />
-          )}
+          <div className="topbar-inner">
+            <div className="topbar-leading">
+              <div className="topbar-brand-group">
+                <BrandMark />
+                <span className="topbar-brand">冷链追踪</span>
+              </div>
+              <Select
+                className="topbar-batch-select"
+                aria-label="运输批次"
+                value={displayedBatch}
+                allowClear
+                placeholder="选择运输批次"
+                loading={loading && batches.length === 0}
+                onChange={(value) => {
+                  resetWindow('batch')
+                  setSelectedBatch(value ?? '')
+                }}
+                options={batches.map((batch) => ({
+                  value: batch.batchId,
+                  label: batch.batchId
+                }))}
+                optionRender={(option) => {
+                  const batch = batchById.get(String(option.value))
+                  return batch ? <BatchOptionRow batch={batch} /> : option.label
+                }}
+                labelRender={(item) => {
+                  const batch = batchById.get(String(item.value))
+                  return batch ? <BatchOptionRow batch={batch} /> : item.label
+                }}
+              />
+            </div>
+
+            <div className="topbar-trailing">
+              {historical ? (
+                <span className="sync-pill sync-pill-historical">
+                  <HistoryOutlined aria-hidden="true" />
+                  <span className="sync-label">历史只读</span>
+                </span>
+              ) : (
+                <ReportStatus latest={latest} failed={Boolean(error)} />
+              )}
+              <Button
+                type="primary"
+                className="topbar-refresh"
+                icon={<ReloadOutlined />}
+                loading={refreshing}
+                onClick={() => void refresh()}
+              >
+                刷新
+              </Button>
+            </div>
+          </div>
         </Header>
 
         <Content className="page-content">
-          <div className="content-wrap" id="overview">
-            <div className="page-heading">
-              <Title level={1} className="page-title">
-                设备监控
-              </Title>
-              <Space className="heading-controls" wrap>
-                <Select
-                  aria-label="运输批次"
-                  value={displayedBatch}
-                  allowClear
-                  placeholder="选择运输批次"
-                  loading={loading && batches.length === 0}
-                  onChange={(value) => {
-                    resetWindow('batch')
-                    setSelectedBatch(value ?? '')
-                  }}
-                  options={batches.map((batch) => ({
-                    value: batch.batchId,
-                    label: `${batch.batchId} · ${batch.status === 'active' ? '进行中' : '已结束'}`
-                  }))}
-                  style={{ minWidth: 220 }}
-                />
-                <Button
-                  type="primary"
-                  icon={<ReloadOutlined />}
-                  loading={refreshing}
-                  onClick={() => void refresh()}
-                >
-                  刷新
-                </Button>
-              </Space>
-            </div>
-
-            {api && <BatchControl refresh={() => void refresh()} />}
-
+          <main className="content-wrap" id="overview" aria-label="冷链温控监测工作台">
             {error && (
               <Alert
                 className="notice"
@@ -187,12 +229,16 @@ function App() {
 
             <DeviceMetrics latest={latest} alerts={alerts} historical={historical} />
 
+            {api && <BatchControl refresh={() => void refresh()} />}
+
             <Row gutter={[16, 16]} className="data-grid">
               <Col xs={24} xl={16}>
                 <AnalysisPanel
                   analysis={analysis}
                   minutes={minutes}
                   windowEnd={windowEnd}
+                  lowC={lowC}
+                  highC={highC}
                   error={error}
                   loading={loading}
                   dark={dark}
@@ -214,13 +260,14 @@ function App() {
 
             <SamplesPanel
               samples={analysis.recent}
+              batch={selected}
               displayedBatch={displayedBatch}
               updatedAt={updatedAt}
               loading={loading}
               minutes={minutes}
               error={error}
             />
-          </div>
+          </main>
         </Content>
       </Layout>
     </ConfigProvider>

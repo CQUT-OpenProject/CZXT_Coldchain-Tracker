@@ -1,27 +1,64 @@
 /*
  * 监控页主内容面板集合：
- * - AnalysisPanel：温度趋势折线图（含缺测/重启断点）与合规区间分布视图
- * - AlertsPanel：  温度超限/恢复及存储满/恢复事件时间轴
- * - SamplesPanel： 近期 8 条逐秒原始采样记录明细表
+ * - AnalysisPanel：温度趋势折线图（含合规温区带与缺测/重启断点统计）与三段比例分布视图
+ * - AlertsPanel：  含实测温度数值与阈值的告警时间轴，支持按温度/存储快速筛选
+ * - SamplesPanel： 近期 8 条逐秒原始采样记录明细表，自动标示跨 bootId 重启会话分界
  */
 
-import { lazy, Suspense, useState } from 'react'
-import { Button, Card, Empty, Segmented, Select, Spin, Tag, Timeline, Typography } from 'antd'
-import type { Analysis, Temperature, EventRecord, Received } from './api'
+import {
+  CheckCircleOutlined,
+  DatabaseOutlined,
+  ExclamationCircleOutlined,
+  InfoCircleOutlined,
+  SwapOutlined
+} from '@ant-design/icons'
+import { Button, Card, Empty, Segmented, Spin, Tag, Timeline, Typography } from 'antd'
+import { Fragment, lazy, Suspense, useState } from 'react'
+import type { Analysis, Batch, EventRecord, Received, Temperature } from './api'
 import { formatTime } from './formatTime'
 
 const { Text } = Typography
 const TemperatureChart = lazy(() => import('./TemperatureChart'))
+
+const DURATION_OPTIONS = [
+  { label: '3分', value: 3 },
+  { label: '10分', value: 10 },
+  { label: '30分', value: 30 },
+  { label: '1时', value: 60 }
+]
+
+function formatDurationLabel(minutes: number) {
+  return minutes >= 60 ? `${minutes / 60} 小时` : `${minutes} 分钟`
+}
 
 function formatTemperatureLabel(temperature: Temperature) {
   if (temperature.status === 'valid') return `${temperature.valueC.toFixed(1)} °C`
   return temperature.status === 'failed' ? '读取失败' : '—'
 }
 
-function getEventColor(kind: EventRecord['detail']['kind']) {
-  if (kind.includes('recovered')) return 'green'
-  if (kind === 'temperature_low') return 'blue'
-  return 'red'
+function getEventPresentation(kind: EventRecord['detail']['kind']) {
+  switch (kind) {
+    case 'temperature_high':
+      return { name: '高温告警', color: 'red', tone: 'danger', icon: <ExclamationCircleOutlined /> }
+    case 'temperature_low':
+      return { name: '低温告警', color: 'blue', tone: 'info', icon: <InfoCircleOutlined /> }
+    case 'temperature_recovered':
+      return {
+        name: '温度恢复正常',
+        color: 'green',
+        tone: 'success',
+        icon: <CheckCircleOutlined />
+      }
+    case 'storage_full':
+      return { name: '设备存储已满', color: 'orange', tone: 'warning', icon: <DatabaseOutlined /> }
+    case 'storage_recovered':
+      return {
+        name: '设备存储已恢复',
+        color: 'green',
+        tone: 'success',
+        icon: <CheckCircleOutlined />
+      }
+  }
 }
 
 function getDoorText(door: 'open' | 'closed' | 'error') {
@@ -41,6 +78,8 @@ export function AnalysisPanel({
   minutes,
   onMinutesChange,
   windowEnd,
+  lowC,
+  highC,
   loading,
   error,
   dark
@@ -49,14 +88,19 @@ export function AnalysisPanel({
   minutes: number
   onMinutesChange: (value: number) => void
   windowEnd: number
+  lowC?: number
+  highC?: number
   loading: boolean
   error: string
   dark: boolean
 }) {
   const { series: chartData, stats } = analysis
-  const [view, setView] = useState('趋势')
+  const [view, setView] = useState<'趋势' | '分布'>('趋势')
 
-  // 有效读数存在时构造顶部四项汇总指标
+  // 统计后端插入的缺测/跨重启断点次数（valueC === null）
+  const gapCount = chartData.reduce((acc, point) => acc + (point.valueC === null ? 1 : 0), 0)
+  const hasThreshold = lowC != null && highC != null && lowC < highC
+
   const summaryMetrics =
     stats.count > 0
       ? [
@@ -69,7 +113,7 @@ export function AnalysisPanel({
 
   const tempBands = [
     { name: '低于下限', count: stats.low, barColor: 'var(--info)' },
-    { name: '合规', count: stats.normal, barColor: 'var(--success)' },
+    { name: '合规区间', count: stats.normal, barColor: 'var(--success)' },
     { name: '高于上限', count: stats.high, barColor: 'var(--danger)' }
   ]
 
@@ -88,20 +132,30 @@ export function AnalysisPanel({
         />
       }
       extra={
-        <Select
+        <Segmented
+          className="duration-segmented"
           aria-label="统计时长"
+          options={DURATION_OPTIONS}
           value={minutes}
-          onChange={onMinutesChange}
-          options={[3, 10, 30].map((value) => ({ value, label: `近 ${value} 分钟` }))}
+          onChange={(val) => onMinutesChange(Number(val))}
         />
       }
     >
       <div className="chart-switch">
-        <Segmented options={['趋势', '分布']} value={view} onChange={setView} />
-        <span className="tabular-nums">
-          有效 {stats.count} · 失败 {stats.failed}
-        </span>
+        <Segmented
+          options={['趋势', '分布']}
+          value={view}
+          onChange={(val) => setView(val as '趋势' | '分布')}
+        />
+        <div className="sample-quality-pills tabular-nums" aria-label="测温统计摘要">
+          <span className="quality-pill">有效读数 {stats.count}</span>
+          <span className={`quality-pill ${stats.failed > 0 ? 'is-danger' : ''}`}>
+            失败 {stats.failed}
+          </span>
+          {gapCount > 0 && <span className="quality-pill is-warning">断点 {gapCount} 处</span>}
+        </div>
       </div>
+
       {loading ? (
         <div className="panel-loading">
           <Spin aria-label="正在加载温度数据" />
@@ -135,24 +189,52 @@ export function AnalysisPanel({
                   data={chartData}
                   startMs={windowEnd - minutes * 60000}
                   endMs={windowEnd}
+                  lowC={lowC}
+                  highC={highC}
                   dark={dark}
                 />
               </Suspense>
               <div className="chart-legend">
-                <i aria-hidden="true" />
-                温度读数<span>单位：°C（缺测或重启处断开）</span>
+                <span className="legend-item">
+                  <i className="legend-dot" aria-hidden="true" />
+                  温度读数（°C）
+                </span>
+                {hasThreshold && (
+                  <span className="legend-item">
+                    <i className="legend-band" aria-hidden="true" />
+                    合规温区 {lowC}–{highC}°C
+                  </span>
+                )}
+                <span className="legend-note">缺测或重启处自动断开</span>
               </div>
             </>
           ) : (
             <div className="temp-bands">
+              <div className="band-overview" aria-hidden="true">
+                {tempBands
+                  .filter((band) => band.count > 0)
+                  .map(({ name, count, barColor }) => (
+                    <span
+                      key={name}
+                      style={{
+                        width: `${(count / stats.count) * 100}%`,
+                        background: barColor
+                      }}
+                    />
+                  ))}
+              </div>
               {tempBands.map(({ name, count, barColor }) => {
                 const share = (count / stats.count) * 100
                 return (
-                  <div key={name}>
+                  <div key={name} className="band-item">
                     <div className="band-label">
-                      <strong>{name}</strong>
-                      <span className="tabular-nums">
-                        {count} 次 · {share.toFixed(1)}%
+                      <span className="band-name">
+                        <i style={{ background: barColor }} aria-hidden="true" />
+                        <strong>{name}</strong>
+                      </span>
+                      <span className="band-metrics tabular-nums">
+                        <strong className="band-share">{share.toFixed(1)}%</strong>
+                        <span className="band-count">{count} 次</span>
                       </span>
                     </div>
                     <div
@@ -168,21 +250,13 @@ export function AnalysisPanel({
                   </div>
                 )
               })}
-              <p>按有效读数判定（含上下限）</p>
+              <p>按有效读数判定（包含上下限边界值）</p>
             </div>
           )}
         </>
       )}
     </Card>
   )
-}
-
-const eventNames: Record<EventRecord['detail']['kind'], string> = {
-  temperature_low: '低温告警',
-  temperature_high: '高温告警',
-  temperature_recovered: '温度恢复正常',
-  storage_full: '设备存储已满',
-  storage_recovered: '设备存储已恢复'
 }
 
 export function AlertsPanel({
@@ -195,39 +269,94 @@ export function AlertsPanel({
   minutes: number
 }) {
   const [showAllAlerts, setShowAllAlerts] = useState(false)
-  const visibleAlerts = showAllAlerts ? alerts : alerts.slice(0, 6)
+  const [category, setCategory] = useState<'全部' | '温度' | '存储'>('全部')
+
+  const hasTemp = alerts.some(({ record }) => record.detail.kind.startsWith('temperature_'))
+  const hasStorage = alerts.some(({ record }) => record.detail.kind.startsWith('storage_'))
+  const showFilter = hasTemp && hasStorage
+
+  const filteredAlerts = alerts.filter(({ record }) => {
+    if (category === '温度') return record.detail.kind.startsWith('temperature_')
+    if (category === '存储') return record.detail.kind.startsWith('storage_')
+    return true
+  })
+
+  const visibleAlerts = showAllAlerts ? filteredAlerts : filteredAlerts.slice(0, 6)
 
   return (
     <Card
       id="alerts"
       className="panel-card event-card"
       variant="borderless"
-      title={<PanelTitle title="告警与事件" subtitle={`所选时段 · ${minutes} 分钟`} />}
+      title={
+        <PanelTitle
+          title="告警与事件"
+          subtitle={
+            alerts.length > 0
+              ? `近 ${formatDurationLabel(minutes)}，共 ${alerts.length} 条`
+              : `近 ${formatDurationLabel(minutes)}`
+          }
+        />
+      }
       extra={
-        alerts.length > 6 ? (
+        filteredAlerts.length > 6 ? (
           <Button type="link" size="small" onClick={() => setShowAllAlerts((prev) => !prev)}>
-            {showAllAlerts ? '收起' : `展开全部（${alerts.length}）`}
+            {showAllAlerts ? '收起' : `展开全部（${filteredAlerts.length}）`}
           </Button>
         ) : null
       }
     >
+      {showFilter && (
+        <div className="alerts-filter">
+          <Segmented
+            size="small"
+            block
+            options={['全部', '温度', '存储']}
+            value={category}
+            onChange={(val) => {
+              setCategory(val as '全部' | '温度' | '存储')
+              setShowAllAlerts(false)
+            }}
+          />
+        </div>
+      )}
+
       {loading && alerts.length === 0 ? (
         <div className="panel-loading">
           <Spin aria-label="正在加载告警" />
         </div>
-      ) : alerts.length ? (
+      ) : visibleAlerts.length ? (
         <Timeline
           className="event-timeline"
           items={visibleAlerts.map(({ record: event }) => {
-            const kind = event.detail.kind
+            const detail = event.detail
+            const meta = getEventPresentation(detail.kind)
+            const hasTempDetail = 'valueC' in detail
             return {
-              color: getEventColor(kind),
+              color: meta.color,
               content: (
                 <div className="event-entry">
-                  <strong>{eventNames[kind]}</strong>
-                  <Text type="secondary" className="tabular-nums">
-                    {formatTime(event.atMs)}
-                  </Text>
+                  <div className="event-entry-top">
+                    <span className="event-entry-title">
+                      <span className={`event-icon tone-${meta.tone}`} aria-hidden="true">
+                        {meta.icon}
+                      </span>
+                      <strong>{meta.name}</strong>
+                    </span>
+                    {hasTempDetail && (
+                      <span className={`event-value-pill tone-${meta.tone} tabular-nums`}>
+                        {detail.valueC.toFixed(1)} °C
+                      </span>
+                    )}
+                  </div>
+                  <div className="event-entry-meta tabular-nums">
+                    <Text type="secondary">{formatTime(event.atMs)}</Text>
+                    {hasTempDetail && (
+                      <Text type="secondary">
+                        阈值 {detail.lowC}–{detail.highC} °C
+                      </Text>
+                    )}
+                  </div>
                 </div>
               )
             }
@@ -240,8 +369,16 @@ export function AlertsPanel({
   )
 }
 
+function formatBatchRange(batch: Batch | undefined) {
+  if (!batch?.startedAtMs) return ''
+  const start = formatTime(batch.startedAtMs)
+  if (batch.endedAtMs) return `${start} 至 ${formatTime(batch.endedAtMs)}`
+  return `始于 ${start}`
+}
+
 export function SamplesPanel({
   samples,
+  batch,
   displayedBatch,
   updatedAt,
   loading,
@@ -249,18 +386,30 @@ export function SamplesPanel({
   error
 }: {
   samples: Analysis['recent']
+  batch: Batch | undefined
   displayedBatch: string | undefined
   updatedAt: number | null
   loading: boolean
   minutes: number
   error: string
 }) {
+  const visibleSamples = samples.slice(0, 8)
+  const batchRange = formatBatchRange(batch)
+
   return (
     <Card
       id="samples"
       className="panel-card samples-card"
       variant="borderless"
-      title={<PanelTitle title="近期采样" subtitle={displayedBatch || '暂无批次'} />}
+      title={
+        <div className="panel-title">
+          <strong>近期采样</strong>
+          <div className="samples-subtitle tabular-nums">
+            <span className="samples-batch-id">{displayedBatch || '暂无批次'}</span>
+            {batchRange && <span className="samples-batch-range">{batchRange}</span>}
+          </div>
+        </div>
+      }
       extra={
         <Text type="secondary" className="samples-updated tabular-nums">
           {updatedAt ? `更新于 ${formatTime(updatedAt)}` : '等待数据'}
@@ -271,7 +420,7 @@ export function SamplesPanel({
         <div className="panel-loading">
           <Spin aria-label="正在加载采样记录" />
         </div>
-      ) : samples.length ? (
+      ) : visibleSamples.length ? (
         <div className="sample-table">
           <div className="sample-row sample-header" aria-hidden="true">
             <span>采样时间</span>
@@ -280,40 +429,62 @@ export function SamplesPanel({
             <span>存储</span>
             <span>序号</span>
           </div>
-          {samples.slice(0, 8).map(({ record: sample }) => {
+          {visibleSamples.map(({ record: sample }, index) => {
+            const previous = index > 0 ? visibleSamples[index - 1].record : null
+            const bootChanged = previous != null && previous.bootId !== sample.bootId
             const storageTag = getStorageTag(sample.storage)
             const tempAria = sample.temperature.status === 'not_due' ? '未到测温周期' : undefined
+            const outHigh =
+              sample.temperature.status === 'valid' && sample.temperature.valueC > sample.highC
+            const outLow =
+              sample.temperature.status === 'valid' && sample.temperature.valueC < sample.lowC
             const tempClassName =
-              sample.temperature.status === 'failed'
+              sample.temperature.status === 'failed' || outHigh
                 ? ' sample-error'
-                : sample.temperature.status === 'not_due'
-                  ? ' sample-muted'
-                  : ''
+                : outLow
+                  ? ' sample-low'
+                  : sample.temperature.status === 'not_due'
+                    ? ' sample-muted'
+                    : ''
+
             return (
-              <div className="sample-row" key={`${sample.bootId}-${sample.seq}`}>
-                <span className="sample-time tabular-nums">{formatTime(sample.atMs)}</span>
-                <span
-                  className={`sample-temp tabular-nums${tempClassName}`}
-                  title={tempAria}
-                  aria-label={tempAria}
-                >
-                  {formatTemperatureLabel(sample.temperature)}
-                </span>
-                <span className="sample-door">{getDoorText(sample.door)}</span>
-                <span className="sample-storage">
-                  <Tag variant="filled" color={storageTag.color}>
-                    {storageTag.label}
-                  </Tag>
-                </span>
-                <span className="sample-seq tabular-nums">#{sample.seq}</span>
-              </div>
+              <Fragment key={`${sample.bootId}-${sample.seq}`}>
+                {bootChanged && (
+                  <div className="sample-boot-divider" role="separator">
+                    <SwapOutlined aria-hidden="true" />
+                    <span>重启会话分界</span>
+                    <code className="inline-code">{previous.bootId}</code>
+                    <span aria-hidden="true">←</span>
+                    <code className="inline-code">{sample.bootId}</code>
+                  </div>
+                )}
+                <div className={`sample-row ${index % 2 === 1 ? 'is-alt' : ''}`}>
+                  <span className="sample-time tabular-nums">{formatTime(sample.atMs)}</span>
+                  <span
+                    className={`sample-temp tabular-nums${tempClassName}`}
+                    title={tempAria}
+                    aria-label={tempAria}
+                  >
+                    {formatTemperatureLabel(sample.temperature)}
+                  </span>
+                  <span className={`sample-door ${sample.door === 'open' ? 'is-open' : ''}`}>
+                    {getDoorText(sample.door)}
+                  </span>
+                  <span className="sample-storage">
+                    <Tag variant="filled" color={storageTag.color}>
+                      {storageTag.label}
+                    </Tag>
+                  </span>
+                  <span className="sample-seq tabular-nums">#{sample.seq}</span>
+                </div>
+              </Fragment>
             )
           })}
         </div>
       ) : (
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={error ? '暂时无法读取采样' : `近 ${minutes} 分钟暂无采样`}
+          description={error ? '暂时无法读取采样' : `近 ${formatDurationLabel(minutes)}暂无采样`}
         />
       )}
     </Card>
