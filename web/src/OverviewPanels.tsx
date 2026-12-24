@@ -1,7 +1,7 @@
 /*
  * 监控页主内容面板集合：
  * - AnalysisPanel：温度趋势折线图（含合规温区带与缺测/重启断点统计）与三段比例分布视图
- * - AlertsPanel：  含实测温度数值与阈值的告警时间轴，支持按温度/存储快速筛选
+ * - AlertsPanel：  含实测温度数值的告警时间轴，支持按温度/存储快速筛选
  * - SamplesPanel： 近期 8 条逐秒原始采样记录明细表，自动标示跨 bootId 重启会话分界
  */
 
@@ -350,11 +350,6 @@ export function AlertsPanel({
                   </div>
                   <div className="event-entry-meta tabular-nums">
                     <Text type="secondary">{formatTime(event.atMs)}</Text>
-                    {hasTempDetail && (
-                      <Text type="secondary">
-                        阈值 {detail.lowC}–{detail.highC} °C
-                      </Text>
-                    )}
                   </div>
                 </div>
               )
