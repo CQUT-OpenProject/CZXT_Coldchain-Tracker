@@ -205,7 +205,6 @@ export function AnalysisPanel({
                     合规温区 {lowC}–{highC}°C
                   </span>
                 )}
-                <span className="legend-note">缺测或重启处自动断开</span>
               </div>
             </>
           ) : (

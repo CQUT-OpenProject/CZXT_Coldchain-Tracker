@@ -1033,11 +1033,6 @@ button {
   background: var(--success-bg);
 }
 
-.legend-note {
-  margin-left: auto;
-  color: var(--text-tertiary);
-}
-
 /* 分布视图（带间隔的三段堆叠总览条 + 主次层级明细） */
 .temp-bands {
   display: grid;
@@ -1558,11 +1553,6 @@ button {
   .chart-legend {
     font-size: 11px;
     gap: 6px 12px;
-  }
-
-  .legend-note {
-    margin-left: 0;
-    width: 100%;
   }
 
   .samples-card .ant-card-body {
