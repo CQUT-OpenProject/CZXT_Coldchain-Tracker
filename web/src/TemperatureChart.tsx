@@ -198,7 +198,7 @@ export default function TemperatureChart({
               strokeDasharray="4 4"
               strokeWidth={1}
               label={{
-                value: `上限 ${highC}°C`,
+                value: `${highC}°C`,
                 position: 'insideTopLeft',
                 fill: refLabelColor,
                 fontSize: 11
@@ -213,7 +213,7 @@ export default function TemperatureChart({
               strokeDasharray="4 4"
               strokeWidth={1}
               label={{
-                value: `下限 ${lowC}°C`,
+                value: `${lowC}°C`,
                 position: 'insideBottomLeft',
                 fill: refLabelColor,
                 fontSize: 11
