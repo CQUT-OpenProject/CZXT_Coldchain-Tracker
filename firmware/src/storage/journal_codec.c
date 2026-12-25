@@ -29,87 +29,40 @@
 #define VOLUME_SAMPLE_BYTES   (8u + 8u + 8u + 1u + 4u + 1u + 1u + 1u)     // 32 字节/条
 #define VOLUME_EVENT_BYTES    (8u + 8u + 8u + 8u + 1u + 4u)               // 37 字节/条
 
-_Static_assert(JOURNAL_HEADER_BYTES + VOLUME_META_BYTES +
-                   30u * VOLUME_SAMPLE_BYTES + 10u * VOLUME_EVENT_BYTES + JOURNAL_CRC_BYTES <=
-                   JOURNAL_CAPACITY,
+#define VOLUME_WIRE_LEN(samples, events) \
+    (JOURNAL_HEADER_BYTES + VOLUME_META_BYTES + \
+     (size_t)(samples) * VOLUME_SAMPLE_BYTES + \
+     (size_t)(events) * VOLUME_EVENT_BYTES + JOURNAL_CRC_BYTES)
+
+_Static_assert(VOLUME_WIRE_LEN(30u, 10u) <= JOURNAL_CAPACITY,
                "序列化缓冲区 JOURNAL_CAPACITY 不足以容纳满载日志卷");
 
 /* ========================== 小端基础读写工具 ========================== */
 
-static void write_u8(uint8_t **cursor, uint8_t value)
-{
-    **cursor = value;
-    *cursor += 1;
-}
-
-static void write_u16_le(uint8_t **cursor, uint16_t value)
+static void write_le(uint8_t **cursor, uint64_t value, unsigned bytes)
 {
     uint8_t *dst = *cursor;
-    dst[0] = (uint8_t)(value & 0xffu);
-    dst[1] = (uint8_t)((value >> 8) & 0xffu);
-    *cursor += 2;
-}
-
-static void write_u32_le(uint8_t **cursor, uint32_t value)
-{
-    uint8_t *dst = *cursor;
-    dst[0] = (uint8_t)(value & 0xffu);
-    dst[1] = (uint8_t)((value >> 8) & 0xffu);
-    dst[2] = (uint8_t)((value >> 16) & 0xffu);
-    dst[3] = (uint8_t)((value >> 24) & 0xffu);
-    *cursor += 4;
-}
-
-static void write_u64_le(uint8_t **cursor, uint64_t value)
-{
-    uint8_t *dst = *cursor;
-    for (unsigned i = 0; i < 8; ++i) {
+    for (unsigned i = 0; i < bytes; ++i) {
         dst[i] = (uint8_t)((value >> (8u * i)) & 0xffu);
     }
-    *cursor += 8;
+    *cursor += bytes;
+}
+
+static uint64_t read_le(const uint8_t **cursor, unsigned bytes)
+{
+    const uint8_t *src = *cursor;
+    uint64_t value = 0;
+    for (unsigned i = 0; i < bytes; ++i) {
+        value |= (uint64_t)src[i] << (8u * i);
+    }
+    *cursor += bytes;
+    return value;
 }
 
 static void write_bytes(uint8_t **cursor, const void *src, size_t size)
 {
     memcpy(*cursor, src, size);
     *cursor += size;
-}
-
-static uint8_t read_u8(const uint8_t **cursor)
-{
-    uint8_t value = **cursor;
-    *cursor += 1;
-    return value;
-}
-
-static uint16_t read_u16_le(const uint8_t **cursor)
-{
-    const uint8_t *src = *cursor;
-    uint16_t value = (uint16_t)src[0] | ((uint16_t)src[1] << 8);
-    *cursor += 2;
-    return value;
-}
-
-static uint32_t read_u32_le(const uint8_t **cursor)
-{
-    const uint8_t *src = *cursor;
-    uint32_t value = (uint32_t)src[0] |
-                     ((uint32_t)src[1] << 8) |
-                     ((uint32_t)src[2] << 16) |
-                     ((uint32_t)src[3] << 24);
-    *cursor += 4;
-    return value;
-}
-
-static uint64_t read_u64_le(const uint8_t **cursor)
-{
-    const uint8_t *src = *cursor;
-    uint64_t value = 0;
-    for (unsigned i = 0; i < 8; ++i) {
-        value |= (uint64_t)src[i] << (8u * i);
-    }
-    *cursor += 8;
-    return value;
 }
 
 static void read_bytes(const uint8_t **cursor, void *dst, size_t size)
@@ -127,13 +80,13 @@ static bool write_envelope(uint8_t *wire, size_t total_len)
         return false;
     }
     uint8_t *header = wire;
-    write_u32_le(&header, JOURNAL_MAGIC);
-    write_u16_le(&header, (uint16_t)total_len);
+    write_le(&header, JOURNAL_MAGIC, 4);
+    write_le(&header, total_len, 2);
 
     // CRC 覆盖魔数、长度字段和全部业务载荷（即除末尾 4 字节 CRC 外的所有字节）
     uint32_t crc = lfs_crc(UINT32_MAX, wire, total_len - JOURNAL_CRC_BYTES);
     uint8_t *trailer = wire + total_len - JOURNAL_CRC_BYTES;
-    write_u32_le(&trailer, crc);
+    write_le(&trailer, crc, 4);
     return true;
 }
 
@@ -144,15 +97,15 @@ static bool verify_envelope(const uint8_t *wire, size_t total_len)
         return false;
     }
     const uint8_t *header = wire;
-    uint32_t magic = read_u32_le(&header);
-    uint16_t declared_len = read_u16_le(&header);
+    uint32_t magic = (uint32_t)read_le(&header, 4);
+    uint16_t declared_len = (uint16_t)read_le(&header, 2);
     if (magic != JOURNAL_MAGIC || declared_len != total_len) {
         return false;
     }
 
     uint32_t expected_crc = lfs_crc(UINT32_MAX, wire, total_len - JOURNAL_CRC_BYTES);
     const uint8_t *trailer = wire + total_len - JOURNAL_CRC_BYTES;
-    uint32_t stored_crc = read_u32_le(&trailer);
+    uint32_t stored_crc = (uint32_t)read_le(&trailer, 4);
     return stored_crc == expected_crc;
 }
 
@@ -200,10 +153,10 @@ size_t encode_volume(uint8_t *wire, Volume *data)
     write_bytes(&p, data->boot, sizeof(data->boot));
     write_bytes(&p, data->volume, sizeof(data->volume));
     write_bytes(&p, data->batch, sizeof(data->batch));
-    write_u32_le(&p, (uint32_t)data->low10);
-    write_u32_le(&p, (uint32_t)data->high10);
-    write_u8(&p, (uint8_t)data->count);
-    write_u8(&p, (uint8_t)data->events);
+    write_le(&p, (uint32_t)data->low10, 4);
+    write_le(&p, (uint32_t)data->high10, 4);
+    write_le(&p, data->count, 1);
+    write_le(&p, data->events, 1);
 
     // 2. 逐条写入采样记录（每条固定 32 字节）
     for (unsigned i = 0; i < data->count; ++i) {
@@ -211,14 +164,14 @@ size_t encode_volume(uint8_t *wire, Volume *data)
         if (!sample_enums_valid(s)) {
             return 0;
         }
-        write_u64_le(&p, s->time.uptime_ms);
-        write_u64_le(&p, (uint64_t)s->time.utc_ms);
-        write_u64_le(&p, s->seq);
-        write_u8(&p, (uint8_t)s->reading);
-        write_u32_le(&p, (uint32_t)s->temp10);
-        write_u8(&p, (uint8_t)s->alarm);
-        write_u8(&p, (uint8_t)s->door);
-        write_u8(&p, (uint8_t)s->storage);
+        write_le(&p, s->time.uptime_ms, 8);
+        write_le(&p, (uint64_t)s->time.utc_ms, 8);
+        write_le(&p, s->seq, 8);
+        write_le(&p, s->reading, 1);
+        write_le(&p, (uint32_t)s->temp10, 4);
+        write_le(&p, s->alarm, 1);
+        write_le(&p, s->door, 1);
+        write_le(&p, s->storage, 1);
     }
 
     // 3. 逐条写入告警事件记录（每条固定 37 字节）
@@ -227,12 +180,12 @@ size_t encode_volume(uint8_t *wire, Volume *data)
         if (e->kind > DISK_RECOVERED) {
             return 0;
         }
-        write_u64_le(&p, e->time.uptime_ms);
-        write_u64_le(&p, (uint64_t)e->time.utc_ms);
-        write_u64_le(&p, e->seq);
-        write_u64_le(&p, e->sample_seq);
-        write_u8(&p, (uint8_t)e->kind);
-        write_u32_le(&p, (uint32_t)e->temp10);
+        write_le(&p, e->time.uptime_ms, 8);
+        write_le(&p, (uint64_t)e->time.utc_ms, 8);
+        write_le(&p, e->seq, 8);
+        write_le(&p, e->sample_seq, 8);
+        write_le(&p, e->kind, 1);
+        write_le(&p, (uint32_t)e->temp10, 4);
     }
 
     // 4. 计算总帧长并封装帧头与尾部 CRC32
@@ -245,10 +198,7 @@ bool decode_volume(uint8_t *wire, size_t length, Volume *out)
     memset(out, 0, sizeof(*out));
 
     // 1. 先校验整体帧头、长度声明与 CRC32，防止解析损坏数据
-    if (!verify_envelope(wire, length)) {
-        return false;
-    }
-    if (length < JOURNAL_HEADER_BYTES + VOLUME_META_BYTES + JOURNAL_CRC_BYTES) {
+    if (!verify_envelope(wire, length) || length < VOLUME_WIRE_LEN(0u, 0u)) {
         return false;
     }
 
@@ -259,35 +209,27 @@ bool decode_volume(uint8_t *wire, size_t length, Volume *out)
     read_bytes(&p, out->boot, sizeof(out->boot));
     read_bytes(&p, out->volume, sizeof(out->volume));
     read_bytes(&p, out->batch, sizeof(out->batch));
-    out->low10 = (int)(int32_t)read_u32_le(&p);
-    out->high10 = (int)(int32_t)read_u32_le(&p);
-    out->count = read_u8(&p);
-    out->events = read_u8(&p);
+    out->low10 = (int)(int32_t)read_le(&p, 4);
+    out->high10 = (int)(int32_t)read_le(&p, 4);
+    out->count = (unsigned)read_le(&p, 1);
+    out->events = (unsigned)read_le(&p, 1);
 
-    if (!volume_meta_valid(out)) {
-        return false;
-    }
-
-    // 3. 在读取变长数组之前，先核对总帧长与条数是否严丝合缝，避免越界读取
-    size_t expected_len = JOURNAL_HEADER_BYTES + VOLUME_META_BYTES +
-                          (size_t)out->count * VOLUME_SAMPLE_BYTES +
-                          (size_t)out->events * VOLUME_EVENT_BYTES +
-                          JOURNAL_CRC_BYTES;
-    if (length != expected_len) {
+    // 3. 在读取变长数组之前，先核对元数据与总帧长是否严丝合缝，避免越界读取
+    if (!volume_meta_valid(out) || length != VOLUME_WIRE_LEN(out->count, out->events)) {
         return false;
     }
 
     // 4. 逐条读取采样记录并校验枚举取值范围
     for (unsigned i = 0; i < out->count; ++i) {
         Sample *s = &out->samples[i];
-        s->time.uptime_ms = read_u64_le(&p);
-        s->time.utc_ms = (int64_t)read_u64_le(&p);
-        s->seq = read_u64_le(&p);
-        s->reading = (Reading)read_u8(&p);
-        s->temp10 = (int)(int32_t)read_u32_le(&p);
-        s->alarm = (Alarm)read_u8(&p);
-        s->door = (Door)read_u8(&p);
-        s->storage = (Storage)read_u8(&p);
+        s->time.uptime_ms = read_le(&p, 8);
+        s->time.utc_ms = (int64_t)read_le(&p, 8);
+        s->seq = read_le(&p, 8);
+        s->reading = (Reading)read_le(&p, 1);
+        s->temp10 = (int)(int32_t)read_le(&p, 4);
+        s->alarm = (Alarm)read_le(&p, 1);
+        s->door = (Door)read_le(&p, 1);
+        s->storage = (Storage)read_le(&p, 1);
         if (!sample_enums_valid(s)) {
             return false;
         }
@@ -296,12 +238,12 @@ bool decode_volume(uint8_t *wire, size_t length, Volume *out)
     // 5. 逐条读取告警事件记录并校验事件类型
     for (unsigned i = 0; i < out->events; ++i) {
         Event *e = &out->alerts[i];
-        e->time.uptime_ms = read_u64_le(&p);
-        e->time.utc_ms = (int64_t)read_u64_le(&p);
-        e->seq = read_u64_le(&p);
-        e->sample_seq = read_u64_le(&p);
-        e->kind = (EventKind)read_u8(&p);
-        e->temp10 = (int)(int32_t)read_u32_le(&p);
+        e->time.uptime_ms = read_le(&p, 8);
+        e->time.utc_ms = (int64_t)read_le(&p, 8);
+        e->seq = read_le(&p, 8);
+        e->sample_seq = read_le(&p, 8);
+        e->kind = (EventKind)read_le(&p, 1);
+        e->temp10 = (int)(int32_t)read_le(&p, 4);
         if (e->kind > DISK_RECOVERED) {
             return false;
         }
@@ -315,8 +257,8 @@ bool decode_volume(uint8_t *wire, size_t length, Volume *out)
 void encode_trip(uint8_t *wire, const Trip *next)
 {
     uint8_t *p = wire + JOURNAL_HEADER_BYTES;
-    write_u64_le(&p, next->effective);
-    write_u32_le(&p, next->version);
+    write_le(&p, next->effective, 8);
+    write_le(&p, next->version, 4);
     write_bytes(&p, next->batch, sizeof(next->batch));
     write_bytes(&p, next->operation, sizeof(next->operation));
     write_envelope(wire, TRIP_BYTES);
@@ -329,8 +271,8 @@ bool decode_trip(uint8_t *wire, Trip *out)
     }
 
     const uint8_t *p = wire + JOURNAL_HEADER_BYTES;
-    out->effective = read_u64_le(&p);
-    out->version = read_u32_le(&p);
+    out->effective = read_le(&p, 8);
+    out->version = (uint32_t)read_le(&p, 4);
     read_bytes(&p, out->batch, sizeof(out->batch));
     read_bytes(&p, out->operation, sizeof(out->operation));
 

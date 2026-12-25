@@ -17,8 +17,9 @@ static enum {
 } scenario;
 static uint32_t bytes, mutations;
 static uint8_t flash[0x8000];
-static bool fail_program;
 static unsigned fail_at = UINT32_MAX;
+static unsigned fail_erase_at = UINT32_MAX;
+static bool tamper_next_prog;
 
 static uint8_t *region(uint32_t addr, uint32_t size)
 {
@@ -29,17 +30,24 @@ static uint8_t *region(uint32_t addr, uint32_t size)
 errcode_t uapi_sfc_reg_write(uint32_t addr, uint8_t *data, uint32_t size)
 {
     uint8_t *dst = region(addr, size);
-    if (fail_program || mutations >= fail_at)
+    if (mutations >= fail_at)
         return 1;
     ++mutations;
     for (uint32_t i = 0; i < size; ++i)
         dst[i] &= data[i];
+    if (tamper_next_prog && size >= 64) {
+        // 模拟物理 Flash 落盘静默比特翻转（驱动返回成功，RAM 缓存仍以为写入正确）
+        dst[size / 2] ^= 1u;
+        tamper_next_prog = false;
+    }
     return ERRCODE_SUCC;
 }
 
 errcode_t uapi_sfc_reg_erase(uint32_t addr, uint32_t size)
 {
     assert(addr % 4096 == 0 && size == 4096);
+    if (mutations >= fail_erase_at)
+        return 1;
     memset(region(addr, size), 0xff, size);
     ++mutations;
     return ERRCODE_SUCC;
@@ -95,91 +103,229 @@ static size_t flip_payload(const char *marker)
     return 0;
 }
 
+static int raw_lfs_read(const struct lfs_config *c, lfs_block_t block, lfs_off_t off,
+                        void *buf, lfs_size_t n)
+{
+    (void)c;
+    memcpy(buf, flash + block * 4096u + off, n);
+    return 0;
+}
+
+static int raw_lfs_prog(const struct lfs_config *c, lfs_block_t block, lfs_off_t off,
+                        const void *buf, lfs_size_t n)
+{
+    (void)c;
+    uint8_t *dst = flash + block * 4096u + off;
+    const uint8_t *src = buf;
+    for (lfs_size_t i = 0; i < n; ++i)
+        dst[i] &= src[i];
+    return 0;
+}
+
+static int raw_lfs_erase(const struct lfs_config *c, lfs_block_t block)
+{
+    (void)c;
+    memset(flash + block * 4096u, 0xff, 4096u);
+    return 0;
+}
+
+static int raw_lfs_sync(const struct lfs_config *c)
+{
+    (void)c;
+    return 0;
+}
+
+static const struct lfs_config raw_cfg = {
+    .read = raw_lfs_read,
+    .prog = raw_lfs_prog,
+    .erase = raw_lfs_erase,
+    .sync = raw_lfs_sync,
+    .read_size = 16,
+    .prog_size = 16,
+    .block_size = 4096,
+    .block_count = 8,
+    .cache_size = 256,
+    .lookahead_size = 8,
+    .block_cycles = 100
+};
+
+static void reopen(void)
+{
+    assert(!volume_close() && !volume_open());
+}
+
+static void assert_preserved_slots(bool check_trip)
+{
+    Volume loaded = {0};
+    for (unsigned i = 1; i < LOG_CAPACITY; ++i)
+        assert(!volume_load(i, &loaded) && loaded.samples[0].seq == i);
+    if (check_trip) {
+        Trip current = {0};
+        assert(!trip_load(&current) && current.version == 2);
+    }
+}
+
+static void assert_maintain_cut(const uint8_t *base, unsigned *counter, unsigned cut)
+{
+    memcpy(flash, base, sizeof(flash));
+    assert(!volume_open());
+    *counter = mutations + cut;
+    int rc = volume_maintain();
+    *counter = UINT32_MAX;
+    assert(rc == 0 || rc == LFS_ERR_IO);
+    reopen();
+    assert_preserved_slots(true);
+    assert(!volume_close());
+}
+
+static void test_storage_optimizations(void)
+{
+    Volume v = {.batch = "A", .low10 = 20, .high10 = 80, .count = 30};
+    Volume loaded = {0};
+    // 1. 残留 seal.tmp 与 ATTR_COMPACT_PAD(20) 启动清理恢复测试
+    {
+        lfs_t raw_fs;
+        assert(!lfs_mount(&raw_fs, &raw_cfg));
+        lfs_file_t tmp;
+        assert(!lfs_file_open(&raw_fs, &tmp, "seal.tmp", LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC));
+        const char junk[] = "stale-temp-payload";
+        assert(lfs_file_write(&raw_fs, &tmp, junk, sizeof(junk)) == (lfs_ssize_t)sizeof(junk));
+        assert(!lfs_file_close(&raw_fs, &tmp));
+        const uint8_t pad[32] = {0x5a};
+        assert(!lfs_setattr(&raw_fs, "/", 20u, pad, sizeof(pad)));
+        assert(!lfs_unmount(&raw_fs));
+
+        assert(!volume_open());
+        assert_preserved_slots(true);
+        assert(!volume_close());
+
+        assert(!lfs_mount(&raw_fs, &raw_cfg));
+        struct lfs_info info;
+        assert(lfs_stat(&raw_fs, "seal.tmp", &info) == LFS_ERR_NOENT);
+        assert(lfs_getattr(&raw_fs, "/", 20u, NULL, 0) == LFS_ERR_NOATTR);
+        assert(!lfs_unmount(&raw_fs));
+    }
+
+    // 2. 50 轮连续写/回收周期：在 3 槽满载（最严苛仅剩 1 空闲块）下断言每次前台 erases == 0 且无读风暴
+    assert(!volume_open() && !volume_maintain());
+
+    for (unsigned round = 0; round < 50; ++round) {
+        v.samples[0].seq = 1000u + round * 30u;
+        for (unsigned n = 10; n <= 30; n += 10) {
+            v.count = n;
+            volume_io_stats_reset();
+            assert(!(n == 30 ? volume_save(0, &v) : volume_checkpoint(0, &v)));
+            VolumeIoStats io = volume_io_stats();
+            assert(io.erases == 0 && io.reads <= 8 && io.cache_hits > 0);
+            assert(!volume_maintain());
+        }
+        assert(!volume_load(0, &loaded) && loaded.count == 30 && loaded.samples[0].seq == v.samples[0].seq);
+        assert(!volume_retire(0, &loaded) && !volume_maintain());
+    }
+    reopen();
+    assert_preserved_slots(true);
+
+    // 3. volume_maintain() 逐次写/擦除中断断电恢复测试（先积累足够提交确保触发元数据预压缩 + 空闲块预擦除）
+    for (unsigned round = 0; round < 12; ++round) {
+        v.samples[0].seq = 5000u + round * 30u;
+        for (unsigned n = 10; n <= 30; n += 10) {
+            v.count = n;
+            assert(!(n == 30 ? volume_save(0, &v) : volume_checkpoint(0, &v)));
+        }
+        assert(!volume_retire(0, &v));
+    }
+    assert(!volume_close());
+
+    uint8_t maintain_base[sizeof(flash)];
+    memcpy(maintain_base, flash, sizeof(flash));
+    for (unsigned cut = 0; cut < 20; ++cut) {
+        // 3a. 中断写操作  3b. 中断擦除操作
+        assert_maintain_cut(maintain_base, &fail_at, cut);
+        assert_maintain_cut(maintain_base, &fail_erase_at, cut);
+    }
+
+    // 4. 已提交的 10 秒快照必须经得起下一次写入静默损坏，重挂后仍可读取。
+    memcpy(flash, maintain_base, sizeof(flash));
+    assert(!volume_open() && !volume_maintain());
+    v.samples[0].seq = 9999u;
+    v.count = 10;
+    assert(!volume_checkpoint(0, &v) && !volume_maintain());
+    v.count = 20;
+    tamper_next_prog = true;
+    assert(volume_checkpoint(0, &v) == LFS_ERR_CORRUPT && !tamper_next_prog);
+    reopen();
+    assert(!volume_load(0, &loaded) && loaded.count == 10 && loaded.samples[0].seq == 9999u);
+    assert_preserved_slots(false);
+    assert(!volume_load(0, &loaded) && !volume_retire(0, &loaded));
+
+    // 5. 只破坏 Flash 上的已封存卷，保留 RAM 镜像。拒绝回收且不允许修改元数据。
+    assert(!volume_maintain());
+    strcpy(v.volume, "unique-retire-id");
+    v.count = 30;
+    assert(!volume_save(0, &v));
+    assert(!volume_load(0, &loaded));
+    size_t bad_byte = flip_payload(v.volume);
+    unsigned before = mutations;
+    volume_io_stats_reset();
+    assert(volume_retire(0, &v) == LFS_ERR_CORRUPT);
+    assert(volume_io_stats().reads > 0 && mutations == before);
+    flash[bad_byte] ^= 1;
+    assert(!volume_retire(0, &v));
+    assert(!volume_close());
+    memcpy(flash, maintain_base, sizeof(flash));
+}
+
+// 按 30 秒一卷连续写满虚拟一天。长时间低占用轮转后仍应保留全部四个槽位。
+static void test_day_capacity(void)
+{
+    Volume v = {.batch = "day", .low10 = 20, .high10 = 80};
+    assert(!volume_open() && !volume_maintain());
+    for (unsigned round = 0; round < 86400u / 30u; ++round) {
+        v.samples[0].seq = round * 30u;
+        for (unsigned n = 10; n <= 30; n += 10) {
+            v.count = n;
+            v.events = n / 3;
+            volume_io_stats_reset();
+            int rc = n == 30 ? volume_save(0, &v) : volume_checkpoint(0, &v);
+            assert(!rc && volume_io_stats().erases == 0);
+            assert(!volume_maintain());
+        }
+        assert(!volume_retire(0, &v) && !volume_maintain());
+    }
+    assert(!volume_close());
+    lfs_t fs;
+    assert(!lfs_mount(&fs, &raw_cfg));
+    assert(lfs_fs_size(&fs) == 3); // 根元数据两块，基准文件一块
+    assert(!lfs_unmount(&fs));
+}
+
 static void storage(void)
 {
-    const Config config = {"bench", "offline", "local", "bench", 20, 80, 0, 30};
-    Window w = {.count = 10};
-    for (unsigned i = 0; i < 10; ++i) {
-        w.ticks[i].sample = (Sample){
-            .seq = i, .time = {i * 1000, -1}, .reading = i % 3 ? TEMP_NOT_DUE : TEMP_FAILED};
-    }
-    BenchReport first = {0}, next = {0};
     scenario = WRONG_OFFSET;
-    bytes = 0;
-    assert(bench_store(&config, &w, &first) < 0);
+    assert(volume_open() < 0);
     scenario = DEVICE;
     memset(flash, 0xff, sizeof(flash));
-    assert(bench_store(&config, NULL, &first) < 0);
+    assert(volume_open() < 0);
     flash[sizeof(flash) - 1] = 0;
-    assert(bench_store(&config, &w, &first) < 0);
-    assert(bench_store(&config, NULL, &first) < 0);
-    assert(!mutations);
-    memset(flash, 0xff, sizeof(flash));
-    fail_program = true;
-    assert(bench_store(&config, &w, &first) == LFS_ERR_IO);
-    fail_program = false;
-    assert(!bench_store(&config, &w, &first) && first.bytes > 0);
-    unsigned writes = mutations;
-    assert(writes && !bench_store(&config, NULL, &next));
-    assert(first.bytes == next.bytes && first.crc == next.crc);
-    assert(bench_store(&config, &w, &next) < 0);
-    BatchLog log = {0};
-    assert(!bench_batches(&log, NULL, NULL));
-    assert(log.count == 0 && log.free_blocks == 5 && mutations == writes);
-    w.count = 9;
-    assert(bench_batches(&log, &config, &w) == LFS_ERR_INVAL && mutations == writes);
-    w.count = 10;
-    BatchLog stale = log;
-    for (unsigned batch = 0; batch < LOG_CAPACITY; ++batch) {
-        w.first_seq = 10 * batch;
-        for (unsigned i = 0; i < 10; ++i) {
-            w.ticks[i].sample.seq = w.first_seq + i;
-            w.ticks[i].sample.time.uptime_ms = (w.first_seq + i) * 1000;
-        }
-        assert(!bench_batches(&log, &config, &w));
-        assert(log.count == batch + 1 && log.free_blocks == 4 - batch);
-        writes = mutations;
-        BatchLog recovered;
-        assert(!bench_batches(&recovered, NULL, NULL));
-        assert(recovered.count == log.count && recovered.free_blocks == log.free_blocks);
-        for (unsigned i = 0; i < log.count; ++i) {
-            assert(recovered.files[i].crc == log.files[i].crc);
-            assert(recovered.files[i].bytes == log.files[i].bytes);
-        }
-        if (batch == 0) {
-            size_t pos = flip_payload("\"volumeId\":\"batch1\"");
-            assert(bench_batches(&log, &config, &w) == LFS_ERR_CORRUPT);
-            assert(mutations == writes);
-            flash[pos] ^= 1;
-        }
-        assert(bench_batches(&stale, &config, &w) < 0 && mutations == writes);
+    assert(volume_open() < 0 && !mutations);
+
+    // 仅在主机模拟设备中构造已有的基准文件，固件不提供格式化入口。
+    lfs_t fs;
+    lfs_file_t file;
+    assert(!lfs_format(&fs, &raw_cfg));
+    assert(!lfs_mount(&fs, &raw_cfg));
+    assert(!lfs_file_open(&fs, &file, "bench.ndjson", LFS_O_CREAT | LFS_O_WRONLY));
+    const char line[] = "{\"volumeId\":\"bench\",\"seq\":0}\n";
+    uint32_t crc = UINT32_MAX;
+    for (unsigned i = 0; i < 10; ++i) {
+        assert(lfs_file_write(&fs, &file, line, sizeof(line) - 1) == (lfs_ssize_t)sizeof(line) - 1);
+        crc = lfs_crc(crc, line, sizeof(line) - 1);
     }
-    for (unsigned batch = LOG_CAPACITY; batch < 20; ++batch) {
-        w.first_seq = batch * 10;
-        for (unsigned i = 0; i < 10; ++i)
-            w.ticks[i].sample.seq = w.first_seq + i;
-        BatchLog before = log;
-        if (batch == LOG_CAPACITY) {
-            // 模拟临时文件创建后、数据提交前的写入失败。
-            fail_at = mutations + 3;
-            assert(bench_batches(&log, &config, &w) == LFS_ERR_IO);
-            fail_at = UINT32_MAX;
-            assert(!bench_batches(&log, NULL, NULL));
-            assert(log.generation == before.generation);
-            for (unsigned i = 0; i < LOG_CAPACITY; ++i)
-                assert(before.files[i].crc == log.files[i].crc);
-        }
-        assert(!bench_batches(&log, &config, &w));
-        assert(log.count == LOG_CAPACITY && log.free_blocks == 1);
-        assert(log.generation == batch + 1);
-        for (unsigned i = 0; i < LOG_CAPACITY; ++i)
-            assert((before.files[i].crc != log.files[i].crc) == (i == batch % LOG_CAPACITY));
-        assert(!bench_batches(&log, NULL, NULL));
-        assert(bench_batches(&before, &config, &w) == LFS_ERR_INVAL);
-    }
-    writes = mutations;
-    assert(!bench_store(&config, NULL, &next) && next.crc == first.crc);
-    assert(mutations == writes);
+    assert(!lfs_file_close(&fs, &file));
+    assert(!lfs_setattr(&fs, "bench.ndjson", 1, &crc, sizeof(crc)));
+    assert(!lfs_unmount(&fs));
+
+    test_day_capacity();
     Volume v = {.batch = "A", .low10 = 20, .high10 = 80, .count = 30}, loaded;
     assert(!volume_open());
     for (unsigned i = 0; i < LOG_CAPACITY; ++i) {
@@ -227,9 +373,8 @@ static void storage(void)
         fail_at = mutations + cut;
         int saved = volume_save(0, &v);
         fail_at = UINT32_MAX;
-        assert(!volume_close() && !volume_open());
-        for (unsigned i = 1; i < LOG_CAPACITY; ++i)
-            assert(!volume_load(i, &loaded) && loaded.samples[0].seq == i);
+        reopen();
+        assert_preserved_slots(false);
         int read = volume_load(0, &loaded);
         if (!saved)
             assert(!read);
@@ -257,11 +402,10 @@ static void storage(void)
         v.count = 20;
         int rc = volume_checkpoint(0, &v);
         fail_at = UINT32_MAX;
-        assert(!volume_close() && !volume_open());
+        reopen();
         assert(!volume_load(0, &loaded));
         assert(loaded.count == 20 || (rc && loaded.count == 10));
-        for (unsigned i = 1; i < LOG_CAPACITY; i++)
-            assert(!volume_load(i, &loaded) && loaded.samples[0].seq == i);
+        assert_preserved_slots(false);
         assert(!volume_close());
         v.count = 10;
     }
@@ -298,10 +442,12 @@ static void storage(void)
     assert(volume_checkpoint(0, &v) == LFS_ERR_EXIST);
     assert(!volume_retire(0, &v));
     assert(!volume_close());
-    writes = mutations;
+
+    test_storage_optimizations();
+
+    unsigned writes = mutations;
     flip_payload("\"volumeId\":\"bench\"");
-    assert(bench_batches(&log, NULL, NULL) == LFS_ERR_CORRUPT);
-    assert(bench_store(&config, NULL, &next) == LFS_ERR_CORRUPT);
+    assert(volume_open() == LFS_ERR_CORRUPT);
     assert(mutations == writes);
 }
 
