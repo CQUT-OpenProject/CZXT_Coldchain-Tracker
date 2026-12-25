@@ -66,12 +66,19 @@ bool board_read_dht11(void *context, uint8_t frame[5])
 {
     (void)context;
 
-    // 阶段 1（开中断）：主机拉低总线 18ms 唤醒 DHT11，随后切回输入态释放总线
+    // 阶段 1（开中断）：主机拉低总线 18~20ms 唤醒 DHT11。
+    // LiteOS 100Hz 节拍下 osal_msleep(10) 休眠 1~2 tick（10~20ms，避免 osal_msleep(18) 拉长到 30ms），
+    // 让出 CPU 后再用微秒计时补齐至 18000us。
     if (uapi_gpio_set_dir(DHT11_PIN, GPIO_DIRECTION_OUTPUT) != ERRCODE_SUCC ||
         uapi_gpio_set_val(DHT11_PIN, GPIO_LEVEL_LOW) != ERRCODE_SUCC) {
         return false;
     }
-    uapi_systick_delay_us(DHT11_START_LOW_US);
+    uint64_t low_start_us = uapi_systick_get_us();
+    osal_msleep(10);
+    uint64_t elapsed_us = uapi_systick_get_us() - low_start_us;
+    if (elapsed_us < DHT11_START_LOW_US) {
+        uapi_systick_delay_us((uint32_t)(DHT11_START_LOW_US - elapsed_us));
+    }
     if (uapi_gpio_set_dir(DHT11_PIN, GPIO_DIRECTION_INPUT) != ERRCODE_SUCC) {
         return false;
     }

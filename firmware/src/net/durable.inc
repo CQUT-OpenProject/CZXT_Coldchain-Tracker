@@ -1,5 +1,5 @@
 /*
- * 持久化日志任务与下行回执/批次控制协同模块（当 COLDCHAIN_DURABLE=1 时由 cloud_task.c 包含）。
+ * 持久化日志任务与下行回执/批次控制协同模块（由 cloud_task.c 包含）。
  *
  * 跨任务分工与所有权流转：
  *   - 采集任务（Coldchain）：每秒产生 Tick，通过消息队列非阻塞投递给本模块，绝不被写 Flash 或网络阻塞。
@@ -60,6 +60,45 @@ typedef struct {
     Tick tick;
     char batch[25];
 } TaggedTick;
+
+// 单核 LiteOS：只在短临界区复制一条消息，唤醒和等待都在锁外完成。
+typedef struct {
+    void *storage;
+    unsigned capacity, stride;
+    unsigned head, count;
+} MessageRing;
+
+static TaggedTick sample_buf[60];
+static TaggedEvent event_buf[8];
+static MessageRing samples = {sample_buf, sizeof(sample_buf) / sizeof(sample_buf[0]), sizeof(TaggedTick), 0, 0};
+static MessageRing events = {event_buf, sizeof(event_buf) / sizeof(event_buf[0]), sizeof(TaggedEvent), 0, 0};
+static osal_semaphore sample_ready;
+
+static bool enqueue(MessageRing *q, const void *value)
+{
+    unsigned key = osal_irq_lock();
+    bool available = q->count < q->capacity;
+    if (available) {
+        unsigned tail = (q->head + q->count) % q->capacity;
+        memcpy((uint8_t *)q->storage + tail * q->stride, value, q->stride);
+        ++q->count;
+    }
+    osal_irq_restore(key);
+    return available;
+}
+
+static bool dequeue(MessageRing *q, void *value)
+{
+    unsigned key = osal_irq_lock();
+    bool available = q->count != 0;
+    if (available) {
+        memcpy(value, (uint8_t *)q->storage + q->head * q->stride, q->stride);
+        q->head = (q->head + 1) % q->capacity;
+        --q->count;
+    }
+    osal_irq_restore(key);
+    return available;
+}
 
 /* ========================== 共享状态短临界区访问器 ========================== */
 
@@ -136,6 +175,21 @@ static uint64_t utc_now(void)
     return login.epoch_ms + (uapi_systick_get_ms() - sync_ms);
 }
 
+static void attach_utc(Stamp *t)
+{
+    if (t->uptime_ms >= sync_ms) {
+        t->utc_ms = (int64_t)(login.epoch_ms + (t->uptime_ms - sync_ms));
+    }
+}
+
+static void log_journal_io(const char *tag, unsigned sample_count, uint64_t start_us)
+{
+    unsigned write_us = (unsigned)(uapi_systick_get_us() - start_us);
+    VolumeIoStats io = volume_io_stats();
+    osal_printk("Coldchain: journal=%s samples=%u write_ms=%u write_us=%u erases=%u progs=%u reads=%u\r\n",
+                tag, sample_count, (write_us + 999u) / 1000u, write_us, io.erases, io.progs, io.reads);
+}
+
 static void format_volume_id(char *out, uint64_t seq)
 {
     snprintf(out, 48, "%s-%" PRIu64, login.boot, seq / 30);
@@ -209,19 +263,21 @@ void cloud_tick(const Tick *tick)
     }
     TaggedTick item = {.tick = *tick};
     resolve_batch_label(item.batch);
-    if (osal_msg_queue_write_copy(samples, &item, sizeof(item), 0) != 0) {
+    if (enqueue(&samples, &item)) {
+        osal_sem_up(&sample_ready);
+    } else {
         osal_printk("Coldchain: journal=dropped seq=%u\r\n", (unsigned)tick->sample.seq);
     }
 }
 
 /* ========================== 日志任务辅助步骤 ========================== */
 
-// 等待凭据就绪（临时配网校时完成或持久化凭据自启动完成）。
+// 等待凭据就绪（持久化凭据自启动完成）。
 static void wait_until_identity_ready(void)
 {
     for (;;) {
         unsigned key = osal_irq_lock();
-        bool ready = provisioned || identity_ready;
+        bool ready = identity_ready;
         osal_irq_restore(key);
         if (ready) {
             return;
@@ -281,6 +337,10 @@ static int retire_confirmed_and_count_free(unsigned *free_slot_out, unsigned *fr
             ring[i].retry_at_ms = 0;
             ring[i].receipt[0] = '\0';
             set_slot_phase(i, SLOT_EMPTY);
+            rc = volume_maintain();
+            if (rc != 0) {
+                return rc;
+            }
         }
         if (get_slot_phase(i) == SLOT_EMPTY) {
             free_slot = i;
@@ -312,8 +372,8 @@ static int append_tick_to_volume(Volume *vol, Tick *tick)
     osal_irq_restore(key);
 
     Sample *s = &tick->sample;
-    if (clock_synced && s->time.uptime_ms >= sync_ms) {
-        s->time.utc_ms = (int64_t)(login.epoch_ms + (s->time.uptime_ms - sync_ms));
+    if (clock_synced) {
+        attach_utc(&s->time);
     }
     vol->samples[vol->count++] = *s;
 
@@ -330,7 +390,8 @@ static int append_tick_to_volume(Volume *vol, Tick *tick)
 // 封存当前卷并把槽位所有权移交给 Cloud 任务发送。
 static int seal_and_publish_slot(unsigned slot, Volume *vol, bool window_crossed)
 {
-    uint64_t start_ms = uapi_systick_get_ms();
+    volume_io_stats_reset();
+    uint64_t start_us = uapi_systick_get_us();
     int rc;
 
     // 若因窗口尾部缺样而跨窗封卷，且最后一条刚好已做过 10s/20s 快照，则直接回读核验结束快照
@@ -347,8 +408,9 @@ static int seal_and_publish_slot(unsigned slot, Volume *vol, bool window_crossed
 
     memcpy(&ring[slot].data, vol, sizeof(*vol));
     set_slot_phase(slot, SLOT_READY);
-    osal_printk("Coldchain: journal=sealed slot=%u samples=%u write_ms=%u\r\n",
-                slot, vol->count, (unsigned)(uapi_systick_get_ms() - start_ms));
+    char tag[24];
+    snprintf(tag, sizeof(tag), "sealed slot=%u", slot);
+    log_journal_io(tag, vol->count, start_us);
     return 0;
 }
 
@@ -369,6 +431,11 @@ static int journal_task(void *arg)
     if (rc != 0) {
         goto fail;
     }
+    // 启动时准备所有空闲块，之后每次释放块都在处理下一条消息之前完成维护。
+    rc = volume_maintain();
+    if (rc != 0) {
+        goto fail;
+    }
 
     for (;;) {
         // 1. 优先回收已收到云端确认的槽位，并检查剩余空闲槽位
@@ -386,19 +453,17 @@ static int journal_task(void *arg)
             continue;
         }
 
-        // 写满恢复迟滞策略：从 STORE_FULL 恢复时，要求至少空出 2 个槽位（或队列已排空）再切回正常，
-        // 避免队列积压立即回填导致告警反复抖动。
-        if (cloud_storage() != STORE_FULL || free_count >= 2) {
+        // 2. 不再使用积压样本的旧时间戳判断是否允许维护。
+        unsigned key = osal_irq_lock();
+        bool drained = !deferred_next_window && samples.count == 0;
+        osal_irq_restore(key);
+        if (cloud_storage() != STORE_FULL || free_count >= 2 || drained) {
             set_storage_health(STORE_OK);
         }
-
-        // 2. 若无跨窗暂存样本，则从采集队列读取下一条 Tick
-        unsigned item_size = sizeof(item);
         if (!deferred_next_window &&
-            osal_msg_queue_read_copy(samples, &item, &item_size, 0) != 0) {
-            set_storage_health(STORE_OK);
-            osal_msleep(50);
-            continue;
+            (osal_sem_down(&sample_ready) != 0 || !dequeue(&samples, &item))) {
+            rc = LFS_ERR_IO;
+            goto fail;
         }
 
         if (item.batch[0] == '\0') {
@@ -431,13 +496,17 @@ static int journal_task(void *arg)
             // 未到 30 秒窗口末尾（seq % 30 != 29）：每满 10 秒落盘一次原子快照，减少掉电最大损失
             if (s->seq % 30 != 29) {
                 if (s->seq % 10 == 9) {
-                    uint64_t begin_ms = uapi_systick_get_ms();
+                    volume_io_stats_reset();
+                    uint64_t begin_us = uapi_systick_get_us();
                     rc = volume_checkpoint(active_slot, &current);
                     if (rc != 0) {
                         goto fail;
                     }
-                    osal_printk("Coldchain: journal=checkpoint samples=%u write_ms=%u\r\n",
-                                current.count, (unsigned)(uapi_systick_get_ms() - begin_ms));
+                    log_journal_io("checkpoint", current.count, begin_us);
+                    rc = volume_maintain();
+                    if (rc != 0) {
+                        goto fail;
+                    }
                 }
                 continue;
             }
@@ -458,6 +527,10 @@ static int journal_task(void *arg)
         }
 
         memset(&current, 0, sizeof(current));
+        rc = volume_maintain();
+        if (rc != 0) {
+            goto fail;
+        }
     }
 
 fail:
@@ -502,7 +575,7 @@ static void handle_downlink_publish(const uint8_t *body, size_t body_len)
     Trip current = snapshot_active_trip();
     if (mqtt_control(body, body_len, login.device, active_session, &current, utc_now(), &cmd)) {
         unsigned key = osal_irq_lock();
-        uint64_t now_utc = login.epoch_ms + uapi_systick_get_ms() - sync_ms;
+        uint64_t now_utc = utc_now();
         bool slot_available = (pending_control.expires == 0 || pending_control.expires <= now_utc);
         if (linked && storage_health == STORE_OK && active_trip.version == current.version &&
             slot_available) {

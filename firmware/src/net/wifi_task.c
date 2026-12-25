@@ -18,7 +18,6 @@
 #include <string.h>
 
 // UART0 与调试输出共用；仅在 Wi-Fi 模式下接管 SDK 的 AT 接收回调。
-#if COLDCHAIN_MQTT
 #include "cloud.h"
 #include "nv.h"
 
@@ -82,9 +81,6 @@ static void persist_profile_to_nv(void)
     }
     osal_printk("Coldchain: wifi=save_error rc=0x%x\r\n", (unsigned)rc);
 }
-#else
-static char rx_frame[WIFI_FRAME_MAX];
-#endif
 
 // 中断与任务共享的串口行缓冲状态
 static size_t rx_used;
@@ -142,12 +138,10 @@ static bool frame_equals(const char *literal, size_t literal_len)
 static void wait_for_provision(wifi_sta_config_stru *config)
 {
     WifiCredentials credentials;
-#if COLDCHAIN_MQTT
     bool has_stored = restore_saved_profile(&credentials);
-    bool permanent_mode = false;
+    bool profile_received = false;
     // 上电预留 4 秒串口配网窗口；无人操作时自动使用 NV 中保存的凭据上线
     uint64_t autostart_deadline = uapi_systick_get_ms() + 4000;
-#endif
 
     for (;;) {
         unsigned key = osal_irq_lock();
@@ -155,7 +149,6 @@ static void wait_for_provision(wifi_sta_config_stru *config)
         osal_irq_restore(key);
 
         if (!available) {
-#if COLDCHAIN_MQTT
             if (has_stored && uapi_systick_get_ms() >= autostart_deadline) {
                 if (!cloud_autostart(&saved_cloud_profile)) {
                     osal_printk("Coldchain: profile=start_error\r\n");
@@ -165,43 +158,31 @@ static void wait_for_provision(wifi_sta_config_stru *config)
                 osal_printk("Coldchain: profile=restored\r\n");
                 break;
             }
-#endif
             osal_msleep(20);
             continue;
         }
 
         // rx_ready 为 true 期间，中断不会写入 rx_frame，可安全解析整帧
         bool is_wifi_ping = frame_equals("CCW1?", 5);
-        bool wifi_accepted = !is_wifi_ping && wifi_decode(rx_frame, rx_used, &credentials);
+        bool wifi_accepted = profile_received && !is_wifi_ping && wifi_decode(rx_frame, rx_used, &credentials);
 
-#if COLDCHAIN_MQTT
         bool is_profile_ping = frame_equals("CCP1?", 5);
         bool profile_decoded = profile_decode(rx_frame, rx_used, &saved_cloud_profile);
         if (profile_decoded) {
-            permanent_mode = true;
+            profile_received = true;
             memset(&saved_frames, 0, sizeof(saved_frames));
             memcpy(saved_frames.cloud, rx_frame, rx_used);
-        }
-
-        bool is_cloud_ping = frame_equals("CCI1?", 5);
-        bool temp_cloud_ok = !permanent_mode && rx_used > 5 &&
-                             memcmp(rx_frame, "CCI1=", 5) == 0 &&
-                             cloud_provision(rx_frame, rx_used);
-
-        // 串口收到任何新云凭据后取消旧 NV 自动恢复
-        if (temp_cloud_ok || profile_decoded) {
             has_stored = false;
         }
         // 收到配网握手探测帧时顺延等待窗口，方便主机脚本继续发送
-        if (is_profile_ping || is_cloud_ping || is_wifi_ping) {
+        if (is_profile_ping || is_wifi_ping) {
             autostart_deadline = uapi_systick_get_ms() + 6000;
         }
-        if (wifi_accepted && permanent_mode) {
+        if (wifi_accepted) {
             memcpy(saved_frames.wifi, rx_frame, rx_used);
             wifi_accepted = cloud_autostart(&saved_cloud_profile);
             save_pending = wifi_accepted;
         }
-#endif
 
         // 立刻擦除串口帧缓冲中的密码原文，并归还缓冲区给中断上半部
         clear_sensitive_bytes(rx_frame, sizeof(rx_frame));
@@ -210,19 +191,11 @@ static void wait_for_provision(wifi_sta_config_stru *config)
         rx_ready = false;
         osal_irq_restore(key);
 
-#if COLDCHAIN_MQTT
         if (is_profile_ping || profile_decoded) {
             osal_printk("Coldchain: wifi=%s\r\n",
                         is_profile_ping ? "profile_ready" : "cloud_accepted");
             continue;
         }
-        if (is_cloud_ping || temp_cloud_ok) {
-            osal_printk("Coldchain: wifi=%s\r\n",
-                        is_cloud_ping ? "cloud_ready" : "cloud_accepted");
-            continue;
-        }
-#endif
-
         if (wifi_accepted) {
             break;
         }
@@ -345,15 +318,11 @@ static bool run_wifi_connection(wifi_sta_config_stru *config)
     while (is_ap_associated()) {
         if (netifapi_dhcp_is_bound(iface) == ERR_OK) {
             if (!online) {
-#if COLDCHAIN_MQTT
                 if (save_pending) {
                     persist_profile_to_nv();
                 }
-#endif
                 osal_printk("Coldchain: wifi=online\r\n");
-#if COLDCHAIN_MQTT
                 cloud_online(true);
-#endif
                 online = true;
             }
         } else if (online || uapi_systick_get_ms() >= deadline) {
@@ -362,9 +331,7 @@ static bool run_wifi_connection(wifi_sta_config_stru *config)
         osal_msleep(online ? 1000 : 250);
     }
 
-#if COLDCHAIN_MQTT
     cloud_online(false);
-#endif
     netifapi_dhcp_stop(iface);
     osal_printk("Coldchain: wifi=%s\r\n", online ? "disconnected" : "dhcp_failed");
     return online;

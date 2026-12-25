@@ -1,7 +1,4 @@
 """Send local Wi-Fi settings to a trusted Coldchain UART, without logging them."""
-import datetime
-import hmac
-import secrets
 import os
 from pathlib import Path
 import re
@@ -38,7 +35,7 @@ def load_frame(path):
     return body + b":%08x\n" % zlib.crc32(body)
 
 
-def cloud_frame(path, persist=False):
+def cloud_frame(path):
     config = {}
     for line in settings_lines(path):
         name, _, value = line.partition(b"=")
@@ -52,27 +49,23 @@ def cloud_frame(path, persist=False):
     if (not re.fullmatch(rb"[a-z0-9.-]+\.iotda-device\.cn-north-4\.myhuaweicloud\.com", host)
             or len(host) > 95 or not re.fullmatch(rb"[A-Za-z0-9_-]{1,64}", device) or not secret):
         raise SystemExit("Missing or invalid Beijing IoTDA settings")
-    if persist:
-        if len(secret) > 64:
-            raise SystemExit("IoTDA secret exceeds device capacity")
-        body = b"CCP1=" + b":".join([host, device, secret.hex().encode()])
-        return body + b":%08x\n" % zlib.crc32(body)
-    now = time.time_ns() // 1_000_000
-    hour = datetime.datetime.fromtimestamp(now / 1000, datetime.timezone.utc).strftime("%Y%m%d%H").encode()
-    password = hmac.digest(hour, secret, "sha256").hex().encode()
-    boot = secrets.token_hex(8).encode()
-    body = b"CCI1=" + b":".join([host, device, boot, str(now).encode(), hour, password])
+    if len(secret) > 64:
+        raise SystemExit("IoTDA secret exceeds device capacity")
+    body = b"CCP1=" + b":".join([host, device, secret.hex().encode()])
     return body + b":%08x\n" % zlib.crc32(body)
 
 
-def provision(fd, frame, cloud=None, persist=False):
-    saved = False
-    probe = b"\nCCI1?\n" if cloud else b"\nCCW1?\n"
-    if persist and cloud:
-        probe = b"\nCCP1?\n"
-    probes = 0
-    next_probe = 0
-    sent = False
+WIFI_STATES = frozenset({
+    b"accepted", b"online", b"found", b"no_match", b"invalid", b"unsupported",
+    b"association_timeout", b"connect_error", b"dhcp_failed", b"dhcp_start_error",
+    b"waiting", b"scan_error", b"scan_timeout", b"scan_result_error",
+})
+
+
+def provision(fd, frame, cloud=None):
+    saved = sent = False
+    probe = b"\nCCP1?\n" if cloud else b"\nCCW1?\n"
+    probes = next_probe = 0
     end = time.monotonic() + 6
     pending = b""
     while (now := time.monotonic()) < end:
@@ -94,40 +87,28 @@ def provision(fd, frame, cloud=None, persist=False):
                 continue
             state = match[1]
             if not sent:
-                expected = b"profile_ready" if persist else b"cloud_ready"
-                if state != (expected if cloud else b"ready"):
+                if state != (b"profile_ready" if cloud else b"ready"):
                     continue
-                if cloud:
-                    payload = cloud_frame(cloud, persist)
-                    if not persist:
-                        print("mqtt_boot=" + payload.split(b":")[2].decode(), flush=True)
-                    if os.write(fd, payload) != len(payload):
-                        raise SystemExit("Incomplete cloud configuration")
-                    sent = True
-                    end = time.monotonic() + 6
-                    continue
-                if os.write(fd, frame) != len(frame):
-                    raise SystemExit("Incomplete UART configuration")
+                payload = cloud_frame(cloud) if cloud else frame
+                if os.write(fd, payload) != len(payload):
+                    raise SystemExit("Incomplete cloud configuration" if cloud else "Incomplete UART configuration")
                 sent = True
-                end = time.monotonic() + 210
+                end = time.monotonic() + (6 if cloud else 210)
                 continue
             if cloud and state == b"cloud_accepted":
                 print("cloud_accepted", flush=True)
-                return provision(fd, frame, persist=persist)
+                return provision(fd, frame)
             if state == b"save_error":
                 raise SystemExit("Device profile storage failed")
             if state == b"saved":
                 saved = True
                 print("profile_saved", flush=True)
                 continue
-            if state not in (b"accepted", b"online", b"found", b"no_match", b"invalid",
-                             b"unsupported", b"association_timeout", b"connect_error",
-                             b"dhcp_failed", b"dhcp_start_error", b"waiting", b"scan_error",
-                             b"scan_timeout", b"scan_result_error"):
+            if state not in WIFI_STATES:
                 continue
             print((state + match[2]).decode(), flush=True)
             if state == b"online":
-                if persist and not saved:
+                if not saved:
                     raise SystemExit("Device did not confirm storage")
                 return
             if state in (b"waiting", b"invalid"):
@@ -159,12 +140,8 @@ def main():
     port = os.environ.get("WS63_PORT", "")
     if not port.startswith(("/dev/cu.", "/dev/ttyUSB", "/dev/ttyACM")):
         raise SystemExit("Set WS63_PORT to the connected serial device")
-    cloud = path if os.environ.get("COLDCHAIN_MQTT") == "1" else None
-    persist = os.environ.get("COLDCHAIN_PERSIST") == "1"
-    if persist and not cloud:
-        raise SystemExit("Persistent profile requires COLDCHAIN_MQTT=1")
     with serial_port(port) as fd:
-        provision(fd, frame, cloud, persist)
+        provision(fd, frame, path)
 
 
 if __name__ == "__main__":

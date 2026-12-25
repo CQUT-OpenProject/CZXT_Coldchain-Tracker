@@ -1,6 +1,5 @@
 #include "tracker.h"
-#include "windows.h"
-#include "tracker_log.h"
+#include "lfs.h"
 #include "bd/lfs_rambd.h"
 #include <assert.h>
 #include <stdio.h>
@@ -85,13 +84,36 @@ static void inputs(void)
 }
 
 static char scratch[1024];
-static Window upload, log_batch;
+static Tick captured[30];
+static size_t captured_count;
 static FILE *records;
 
 static void emit_event(const Event *event)
 {
     assert(event_json(&config, event, scratch, sizeof scratch));
     fprintf(records, "%s\n", scratch);
+}
+
+static int write_ticks_ndjson(lfs_t *fs, lfs_file_t *file, const Tick *ticks, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        for (int j = 0; j <= (int)ticks[i].has_event; ++j) {
+            size_t n = j ? event_json(&config, &ticks[i].event, scratch, sizeof scratch - 1)
+                         : sample_json(&config, &ticks[i].sample, scratch, sizeof scratch - 1);
+            if (!n) {
+                return LFS_ERR_INVAL;
+            }
+            scratch[n] = '\n';
+            lfs_ssize_t written = lfs_file_write(fs, file, scratch, n + 1);
+            if (written < 0) {
+                return (int)written;
+            }
+            if ((size_t)written != n + 1) {
+                return LFS_ERR_NOSPC;
+            }
+        }
+    }
+    return lfs_file_sync(fs, file);
 }
 
 static void run_cycle(lfs_t *fs)
@@ -103,7 +125,7 @@ static void run_cycle(lfs_t *fs)
     assert(!lfs_file_open(fs, &file, "vol", LFS_O_WRONLY | LFS_O_CREAT | LFS_O_EXCL));
     int values[] = {81, 90, -1, 80, 20, 19, 19, 20, 30, 50};
     unsigned reads = 0, events = 0;
-    upload = log_batch = (Window){0};
+    captured_count = 0;
     for (unsigned i = 0; i < 30; ++i) {
         Stamp stamp = {i * 1000ULL, i ? 1797465600000LL + i * 1000LL : -1};
         tracker_opto(&t, stamp.uptime_ms, 1);
@@ -123,33 +145,26 @@ static void run_cycle(lfs_t *fs)
             assert(tick.event.seq == events++);
             emit_event(&tick.event);
         }
-        assert(window_push(&upload, 30, &tick));
-        assert(window_push(&log_batch, 10, &tick));
-        assert(!window_push(&log_batch, 10, &tick));
-        assert(!window_due(&log_batch, 10, stamp.uptime_ms));
-        if (window_due(&log_batch, 10, stamp.uptime_ms + 1000)) {
-            assert(log_batch.count == 10);
+        captured[captured_count++] = tick;
+        if (i % 10 == 9) {
             assert(reads == (i == 9 ? 4u : 3u));
             reads = 0;
-            assert(!log_window(fs, &file, &config, &log_batch, scratch, sizeof scratch));
-            log_batch.count = 0;
+            assert(!write_ticks_ndjson(fs, &file, &captured[i - 9], 10));
         }
     }
-    assert(events == 4 && upload.count == 30 && !log_batch.count);
-    assert(!window_due(&upload, 30, 29999) && window_due(&upload, 30, 30000));
-    assert(!window_push(&upload, 30, &upload.ticks[0]));
+    assert(events == 4 && captured_count == 30);
     assert(!lfs_file_close(fs, &file));
 
-    const Sample *sample = &upload.ticks[0].sample;
+    const Sample *sample = &captured[0].sample;
     size_t n = sample_json(&config, sample, scratch, sizeof scratch);
     assert(n > 0 && !sample_json(&config, sample, scratch, n));
     assert(sample_json(&config, sample, scratch, n + 1) == n);
-    assert(!event_json(&config, &upload.ticks[0].event, scratch, 8));
+    assert(!event_json(&config, &captured[0].event, scratch, 8));
 
     assert(!lfs_file_open(fs, &file, "fill", LFS_O_WRONLY | LFS_O_CREAT));
     int err = 0;
     for (int i = 0; i < 5 && !err; ++i) {
-        err = log_window(fs, &file, &config, &upload, scratch, sizeof scratch);
+        err = write_ticks_ndjson(fs, &file, captured, captured_count);
     }
     assert(err == LFS_ERR_NOSPC);
     int close_err = lfs_file_close(fs, &file);
@@ -172,8 +187,8 @@ static void read_back(lfs_t *fs)
     lfs_file_t file;
     assert(!lfs_file_open(fs, &file, "vol", LFS_O_RDONLY));
     char line[1024];
-    for (size_t i = 0; i < upload.count; ++i) {
-        const Tick *tick = &upload.ticks[i];
+    for (size_t i = 0; i < captured_count; ++i) {
+        const Tick *tick = &captured[i];
         for (int j = 0; j <= (int)tick->has_event; ++j) {
             size_t n = j ? event_json(&config, &tick->event, scratch, sizeof scratch) :
                            sample_json(&config, &tick->sample, scratch, sizeof scratch);

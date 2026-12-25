@@ -1,9 +1,7 @@
 /*
  * 云端网络任务（Cloud）：负责 NTP 授时、TLS 1.2/MQTT 3.1.1 建链、周期上报与断线重连。
  *
- * 编译模式：
- * - 普通诊断模式（COLDCHAIN_DURABLE=0）：采样与事件经 RAM 消息队列直接按 30s 封包上报。
- * - 持久化追溯模式（COLDCHAIN_DURABLE=1）：包含 durable.inc 启动独立 Journal 任务落盘，
+ * - 包含 durable.inc 启动独立 Journal 任务落盘，
  *   本任务订阅下行主题、每 10s 上报状态心跳、发送封存卷（sealed）并在收到 CC1 回执后触发回收。
  */
 
@@ -27,6 +25,10 @@
 #error "IoTDA requires certificate date verification"
 #endif
 
+// 应用任务优先级分层（LiteOS 数值越小优先级越高，低于 Coldchain(16) 及 Wi-Fi/lwIP 系统任务）
+#define COLDCHAIN_PRIO_JOURNAL 18u
+#define COLDCHAIN_PRIO_CLOUD   20u
+
 // MQTT 3.1.1 控制报文首字节常量
 #define MQTT_PKT_CONNACK      0x20u
 #define MQTT_PKT_PUBLISH_QOS0 0x30u
@@ -36,10 +38,8 @@
 #define MQTT_PKT_PINGRESP     0xd0u
 
 static CloudProfile profile;
-static bool autonomous;
 
 static CloudLogin login;
-static unsigned long samples, events;
 static bool enabled, provisioned, linked;
 static uint64_t sync_ms;
 
@@ -54,41 +54,35 @@ static void hex_encode(char *dst, const uint8_t *src, size_t n)
     dst[2 * n] = '\0';
 }
 
+static bool is_wifi_online(void);
+
 // 静态分配发送报文缓冲区，彻底避免在任务栈或堆上申请大块内存
-#if COLDCHAIN_DURABLE
 static uint8_t packet[24000];
 #include "durable.inc"
-#else
-static uint8_t packet[15000];
-static Sample batch[30];
-#endif
 
 /* ========================== 队列初始化与跨任务入队接口 ========================== */
 
+static osal_task *spawn_task(osal_kthread_handler fn, const char *name, unsigned stack, unsigned prio)
+{
+    osal_kthread_lock();
+    osal_task *t = osal_kthread_create(fn, NULL, name, stack);
+    if (t) {
+        osal_kthread_set_priority(t, prio);
+    }
+    osal_kthread_unlock();
+    return t;
+}
+
 void cloud_init(void)
 {
-#if COLDCHAIN_DURABLE
-    size_t sample_item_size = sizeof(TaggedTick);
-    size_t event_item_size = sizeof(TaggedEvent);
-#else
-    size_t sample_item_size = sizeof(Sample);
-    size_t event_item_size = sizeof(Event);
-#endif
-
-    // 创建 60 项采样队列与 8 项即时告警队列，实现采集任务与网络/存储任务的异步解耦
-    if (osal_msg_queue_create("uplink", 60, &samples, 0, sample_item_size) != 0) {
+    if (osal_sem_init(&sample_ready, 0) != 0) {
+        osal_printk("Coldchain: journal=semaphore_error\r\n");
         return;
     }
-    if (osal_msg_queue_create("alerts", 8, &events, 0, event_item_size) != 0) {
-        osal_msg_queue_delete(samples);
+    if (!spawn_task(journal_task, "Journal", 12288, COLDCHAIN_PRIO_JOURNAL)) {
+        osal_sem_destroy(&sample_ready);
         return;
     }
-
-#if COLDCHAIN_DURABLE
-    if (!osal_kthread_create(journal_task, NULL, "Journal", 12288)) {
-        return;
-    }
-#endif
     enabled = true;
 }
 
@@ -96,13 +90,11 @@ void cloud_online(bool online)
 {
     unsigned key = osal_irq_lock();
     linked = online;
-#if COLDCHAIN_DURABLE
     if (!online) {
         pending_control.expires = 0;
         ping_probe_requested = false;
         ping_probe_ok = false;
     }
-#endif
     osal_irq_restore(key);
 }
 
@@ -114,39 +106,15 @@ static bool is_wifi_online(void)
     return up;
 }
 
-// 非持久化诊断模式下的采样入队接口（校时前不入队，避免时间无效）。
-void cloud_sample(const Sample *s)
-{
-    unsigned key = osal_irq_lock();
-    bool active = provisioned;
-    osal_irq_restore(key);
-    if (!active) {
-        return;
-    }
-
-    Sample copy = *s;
-    if (copy.time.uptime_ms < sync_ms) {
-        return;
-    }
-    copy.time.utc_ms = (int64_t)(login.epoch_ms + copy.time.uptime_ms - sync_ms);
-    if (osal_msg_queue_write_copy(samples, &copy, sizeof(copy), 0) != 0) {
-        osal_printk("Coldchain: mqtt=sample_dropped seq=%u\r\n", (unsigned)s->seq);
-    }
-}
-
 // 即时告警事件入队接口（温度超限/恢复、存储写满/恢复均走独立高优队列立即发送）。
 void cloud_event(const Event *e)
 {
     if (!enabled) {
         return;
     }
-#if COLDCHAIN_DURABLE
     TaggedEvent copy = {.event = *e};
     resolve_batch_label(copy.batch);
-#else
-    Event copy = *e;
-#endif
-    if (osal_msg_queue_write_copy(events, &copy, sizeof(copy), 0) != 0) {
+    if (!enqueue(&events, &copy)) {
         osal_printk("Coldchain: mqtt=event_dropped seq=%u\r\n", (unsigned)e->seq);
     }
 }
@@ -173,103 +141,16 @@ static int mqtt_exchange(mbedtls_ssl_context *ssl, size_t size, uint8_t expected
         pos += (size_t)written;
     }
 
-#if COLDCHAIN_DURABLE
     // 持久化模式在等待应答期间，可能交错收到云端推送的下行 PUBLISH，由 receive_frame 顺带处理
     int result;
     do {
         result = receive_frame(ssl, expected_type, id);
     } while (result == 0);
     return result == 1 ? 0 : -1;
-#else
-    uint8_t ack[4];
-    for (size_t pos = 0; pos < sizeof(ack);) {
-        int got = mbedtls_ssl_read(ssl, ack + pos, sizeof(ack) - pos);
-        if (got <= 0) {
-            return got != 0 ? got : -3;
-        }
-        pos += (size_t)got;
-    }
-    if (ack[0] != expected_type || ack[1] != 2 ||
-        ack[2] != (uint8_t)(id >> 8) || ack[3] != (uint8_t)(id & 0xffu)) {
-        return -100 - (int)ack[3];
-    }
-    return 0;
-#endif
 }
 
-/* ========================== 上报主循环（诊断模式 / 持久化模式） ========================== */
+/* ========================== 上报主循环 ========================== */
 
-#if !COLDCHAIN_DURABLE
-static int publish_diagnostics(mbedtls_ssl_context *ssl)
-{
-    static size_t count;
-    static Event event;
-    static bool event_pending;
-    static uint64_t flush_at;
-
-    Config cfg = {
-        .device = login.device,
-        .batch = "board-diagnostics",
-        .boot = login.boot,
-        .volume = login.boot,
-        .low10 = 20,
-        .high10 = 80
-    };
-    uint16_t packet_id = 1;
-
-    while (is_wifi_online()) {
-        // 1. 优先取出并发送即时告警事件
-        unsigned ev_size = sizeof(event);
-        if (!event_pending && osal_msg_queue_read_copy(events, &event, &ev_size, 0) == 0) {
-            event_pending = true;
-            if (event.time.uptime_ms >= sync_ms) {
-                event.time.utc_ms = (int64_t)(login.epoch_ms + event.time.uptime_ms - sync_ms);
-            }
-        }
-
-        // 2. 若无待发事件，则凑满 30 条或到达 30 秒窗口截止时间后打包发送采样
-        if (!event_pending && count < 30) {
-            unsigned sample_size = sizeof(Sample);
-            if (osal_msg_queue_read_copy(samples, &batch[count], &sample_size, 0) == 0) {
-                if (count == 0) {
-                    flush_at = batch[0].time.uptime_ms + 30000;
-                }
-                ++count;
-                if (count < 30) {
-                    continue;
-                }
-            }
-            if (count == 0 || (count < 30 && uapi_systick_get_ms() < flush_at)) {
-                osal_msleep(50);
-                continue;
-            }
-        }
-
-        size_t len = mqtt_publish_packet(packet, sizeof(packet), &cfg, packet_id,
-                                         batch, event_pending ? 0 : count,
-                                         event_pending ? &event : NULL);
-        int rc = mqtt_exchange(ssl, len, MQTT_PKT_PUBACK, packet_id);
-        if (rc != 0) {
-            return rc;
-        }
-
-        osal_printk("Coldchain: mqtt=puback id=%u samples=%u seq=%u\r\n",
-                    (unsigned)packet_id, event_pending ? 0 : (unsigned)count,
-                    (unsigned)(event_pending ? event.seq : batch[0].seq));
-        if (event_pending) {
-            event_pending = false;
-        } else {
-            count = 0;
-        }
-        if (++packet_id == 0) {
-            packet_id = 1;
-        }
-    }
-    return -4;
-}
-#endif
-
-#if COLDCHAIN_DURABLE
 // 断线时保留尚未收到 PUBACK 的事件，重连后优先重发，不丢即时告警。
 static bool event_pending;
 
@@ -277,18 +158,13 @@ static bool event_pending;
 static int prepare_durable_publish(bool initialized, uint16_t packet_id, size_t *length_out)
 {
     static TaggedEvent tagged;
-    unsigned ev_size = sizeof(tagged);
 
-    if (initialized && !event_pending &&
-        osal_msg_queue_read_copy(events, &tagged, &ev_size, 0) == 0) {
+    if (initialized && !event_pending && dequeue(&events, &tagged)) {
         event_pending = true;
         if (tagged.batch[0] == '\0') {
             resolve_batch_label(tagged.batch);
         }
-        if (tagged.event.time.uptime_ms >= sync_ms) {
-            tagged.event.time.utc_ms =
-                (int64_t)(login.epoch_ms + tagged.event.time.uptime_ms - sync_ms);
-        }
+        attach_utc(&tagged.event.time);
     }
 
     *length_out = 0;
@@ -423,7 +299,6 @@ static int publish_durable(mbedtls_ssl_context *ssl, mbedtls_net_context *net)
     }
     return -4;
 }
-#endif
 
 /* ========================== TLS 建链、NTP 授时与凭据签名 ========================== */
 
@@ -501,16 +376,10 @@ static int run_mqtt_session(void)
 
     osal_printk("Coldchain: mqtt=online boot=%s\r\n", login.boot);
     stage = "publish";
-#if COLDCHAIN_DURABLE
     rc = publish_durable(&ssl, &net);
-#else
-    rc = publish_diagnostics(&ssl);
-#endif
 
 done:
-#if COLDCHAIN_DURABLE
     disconnect_control();
-#endif
     osal_printk("Coldchain: mqtt=%s_error rc=%d\r\n", stage, rc);
     mbedtls_net_free(&net);
     mbedtls_ssl_free(&ssl);
@@ -529,9 +398,7 @@ static bool sync_clock_ntp(void)
     for (unsigned i = 0; is_wifi_online() && i < sizeof(ntp_servers) / sizeof(ntp_servers[0]); ++i) {
         uint8_t request[48] = {0x23}; // LI=0, VN=4, Mode=3 (Client)
         uint8_t reply[48];
-        uint8_t boot_rand[8];
-        if (random_bytes(NULL, request + 40, 8) != 0 ||
-            random_bytes(NULL, boot_rand, sizeof(boot_rand)) != 0) {
+        if (random_bytes(NULL, request + 40, 8) != 0) {
             return false;
         }
 
@@ -559,9 +426,6 @@ static bool sync_clock_ntp(void)
 
         sync_ms = uapi_systick_get_ms();
         login.epoch_ms = epoch_ms;
-#if !COLDCHAIN_DURABLE
-        hex_encode(login.boot, boot_rand, sizeof(boot_rand));
-#endif
         unsigned key = osal_irq_lock();
         provisioned = true;
         osal_irq_restore(key);
@@ -574,7 +438,7 @@ static bool sync_clock_ntp(void)
 // 按华为云 IoTDA 规范，以当前 UTC 小时（YYYYMMDDHH）为密钥对设备长期密钥做 HMAC-SHA256 派生密码。
 static bool sign_mqtt_login(void)
 {
-    time_t now_sec = (time_t)((login.epoch_ms + uapi_systick_get_ms() - sync_ms) / 1000);
+    time_t now_sec = (time_t)(utc_now() / 1000);
     struct tm utc;
     if (!gmtime_r(&now_sec, &utc)) {
         return false;
@@ -601,9 +465,9 @@ static int uplink_task(void *arg)
         while (!is_wifi_online()) {
             osal_msleep(200);
         }
-        if (autonomous && !provisioned && !sync_clock_ntp()) {
+        if (!provisioned && !sync_clock_ntp()) {
             osal_printk("Coldchain: clock=retry\r\n");
-        } else if (autonomous && !sign_mqtt_login()) {
+        } else if (!sign_mqtt_login()) {
             osal_printk("Coldchain: mqtt=sign_error\r\n");
         } else {
             run_mqtt_session();
@@ -615,54 +479,27 @@ static int uplink_task(void *arg)
 
 /* ========================== 云任务启动入口 ========================== */
 
-// 临时配网（CCI1）启动：用串口下发的 UTC 时间直接校时并拉起 Cloud 任务。
-bool cloud_provision(const char *line, size_t length)
-{
-    if (!enabled || provisioned || !cloud_decode(line, length, &login)) {
-        return false;
-    }
-    sync_ms = uapi_systick_get_ms();
-    struct timeval tv = {
-        .tv_sec = (time_t)(login.epoch_ms / 1000),
-        .tv_usec = (suseconds_t)((login.epoch_ms % 1000) * 1000)
-    };
-    if (settimeofday(&tv, NULL) != 0 || !osal_kthread_create(uplink_task, NULL, "Cloud", 16384)) {
-        return false;
-    }
-
-    unsigned key = osal_irq_lock();
-    provisioned = true;
-    osal_irq_restore(key);
-    return true;
-}
-
 // 自主持久化（CCP1）启动：保存长期凭据、生成随机 bootId 并拉起 Cloud 任务自动 NTP 校时与重连。
 bool cloud_autostart(const CloudProfile *saved)
 {
-    if (!enabled || provisioned || autonomous) {
+    if (!enabled || provisioned || identity_ready) {
         return false;
     }
     profile = *saved;
     memcpy(login.device, profile.device, sizeof(login.device));
     memcpy(login.host, profile.host, sizeof(login.host));
 
-#if COLDCHAIN_DURABLE
     uint8_t boot_rand[8];
     if (random_bytes(NULL, boot_rand, sizeof(boot_rand)) != 0) {
         return false;
     }
     hex_encode(login.boot, boot_rand, sizeof(boot_rand));
-#endif
 
-    autonomous = true;
-    if (osal_kthread_create(uplink_task, NULL, "Cloud", 16384)) {
-#if COLDCHAIN_DURABLE
+    if (spawn_task(uplink_task, "Cloud", 16384, COLDCHAIN_PRIO_CLOUD)) {
         unsigned key = osal_irq_lock();
         identity_ready = true;
         osal_irq_restore(key);
-#endif
         return true;
     }
-    autonomous = false;
     return false;
 }

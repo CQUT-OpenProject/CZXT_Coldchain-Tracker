@@ -99,19 +99,9 @@ int main(void)
 {
     maximum_packet();
     test_autonomous();
-    char line[301];
-    const char *body = "CCI1=lab.st1.iotda-device.cn-north-4.myhuaweicloud.com:dev_1:"
-                       "0123456789abcdef:1797585013000:2026121809:"
-                       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    size_t size = snprintf(line, sizeof(line), "%s:%08x", body,
-                           (unsigned)(lfs_crc(UINT32_MAX, body, strlen(body)) ^ UINT32_MAX));
-    CloudLogin login = {0};
-    for (size_t n = 0; n < size; n++)
-        assert(!cloud_decode(line, n, &login));
-    assert(cloud_decode(line, size, &login));
-    assert(login.epoch_ms == 1797585013000ULL && !strcmp(login.device, "dev_1"));
-    line[7] ^= 1;
-    assert(!cloud_decode(line, size, &login));
+    CloudLogin login = {.device = "dev_1", .boot = "0123456789abcdef", .hour = "2026121809",
+                        .epoch_ms = 1797585013000ULL,
+                        .password = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"};
     uint8_t data[15000] = {0};
     size_t n = mqtt_connect_packet(data, sizeof(data), &login);
     size_t start = check(data, n, 0x10);

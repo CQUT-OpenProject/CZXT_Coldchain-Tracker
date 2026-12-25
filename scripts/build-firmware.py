@@ -19,9 +19,7 @@ def run(*args: str) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) > 2:
-        raise SystemExit("Expected build, plan, probe or flash")
-    mode = sys.argv[1] if len(sys.argv) == 2 else "build"
+    mode = sys.argv[1] if len(sys.argv) == 2 else ("build" if len(sys.argv) == 1 else "")
     if mode not in ("build", "plan", "probe", "flash"):
         raise SystemExit("Expected build, plan, probe or flash")
 
@@ -46,75 +44,32 @@ def main() -> None:
         temp.replace(archive)
 
     run(
-        "docker",
-        "build",
-        "--platform",
-        PLATFORM,
-        "--target",
-        "sdk" if mode == "build" else "workstation",
-        "-t",
-        image,
-        "firmware/toolchain",
+        "docker", "build", "--platform", PLATFORM,
+        "--target", "sdk" if mode == "build" else "workstation",
+        "-t", image, "firmware/toolchain",
     )
 
-    initialize = os.environ.get("COLDCHAIN_INIT_BLANK") == "1"
-    logging = os.environ.get("COLDCHAIN_LOG_BATCHES") == "1"
-    if initialize and logging:
-        raise SystemExit("Choose initialization or batch logging, not both")
-    mqtt = os.environ.get("COLDCHAIN_MQTT") == "1"
-    if initialize and mqtt:
-        raise SystemExit("MQTT diagnostics cannot initialize storage")
-    durable = os.environ.get("COLDCHAIN_DURABLE") == "1"
-    if durable and (not mqtt or logging):
-        raise SystemExit("Durable mode requires MQTT and exclusive storage")
-
     runtime = [
-        "run",
-        "--rm",
-        "--platform",
-        PLATFORM,
-        "--network=none",
-        *(["-e", "COLDCHAIN_INIT_BLANK=1"] if initialize else []),
-        *(["-e", "COLDCHAIN_DURABLE=1"] if durable else []),
-        *(["-e", "COLDCHAIN_MQTT=1"] if mqtt else []),
-        *(["-e", "COLDCHAIN_WIFI=1"] if mqtt or os.environ.get("COLDCHAIN_WIFI") == "1" else []),
-        *(["-e", "COLDCHAIN_LOG_BATCHES=1"] if logging else []),
-        "-e",
-        f"WS63_BAUD={baud}",
+        "run", "--rm", "--platform", PLATFORM, "--network=none",
+        "-e", f"WS63_BAUD={baud}",
         *(["--device", f"{port}:/dev/ttyUSB0"] if device else []),
     ]
 
     if mode == "probe":
-        run(
-            "docker",
-            *runtime,
-            "--entrypoint",
-            "ws63flash",
-            image,
-            "probe",
-            "--baud",
-            baud,
-            "/dev/ttyUSB0",
-        )
+        run("docker", *runtime, "--entrypoint", "ws63flash", image, "probe", "--baud", baud, "/dev/ttyUSB0")
         return
 
     board_local = Path("firmware/config/board.local.h").resolve()
     output = Path(tempfile.mkdtemp(prefix="output-", dir=CACHE))
     try:
         run(
-            "docker",
-            *runtime,
-            "-v",
-            f"{archive}:/sdk.tar:ro",
-            "-v",
-            f"{Path('firmware/src').resolve()}:/project/src:ro",
+            "docker", *runtime,
+            "-v", f"{archive}:/sdk.tar:ro",
+            "-v", f"{Path('firmware/src').resolve()}:/project/src:ro",
             *(["-v", f"{board_local}:/project/board.local.h:ro"] if board_local.exists() else []),
-            "-v",
-            f"{Path('firmware/CMakeLists.txt').resolve()}:/project/CMakeLists.txt:ro",
-            "-v",
-            f"{output}:/out",
-            image,
-            mode,
+            "-v", f"{Path('firmware/CMakeLists.txt').resolve()}:/project/CMakeLists.txt:ro",
+            "-v", f"{output}:/out",
+            image, mode,
         )
         print("WS63 output:", output)
     except Exception:

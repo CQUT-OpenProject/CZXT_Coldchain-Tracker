@@ -3,10 +3,7 @@
 #include "tracker.h"
 #include "bench_store.h"
 
-/*
- * 临时串口配网（CCI1）得到的单次云端连接参数：
- * 仅驻留内存，设备重启或跨小时密码过期后需重新配网。
- */
+// 由持久化凭据和 NTP 时间生成的当前连接参数。
 typedef struct {
     char host[96];
     char device[65];
@@ -16,16 +13,13 @@ typedef struct {
     uint64_t epoch_ms;
 } CloudLogin;
 
-bool cloud_decode(const char *line, size_t size, CloudLogin *login);
 size_t mqtt_connect_packet(uint8_t *dst, size_t cap, const CloudLogin *login);
 size_t mqtt_publish_packet(uint8_t *dst, size_t cap, const Config *config, uint16_t id,
                            const Sample *samples, size_t count, const Event *event);
 
 // 云端任务初始化、凭据注入、联网状态通知及采样/事件入队接口
 void cloud_init(void);
-bool cloud_provision(const char *line, size_t length);
 void cloud_online(bool online);
-void cloud_sample(const Sample *s);
 void cloud_event(const Event *e);
 
 /*

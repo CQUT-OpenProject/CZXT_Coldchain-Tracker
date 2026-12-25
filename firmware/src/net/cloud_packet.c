@@ -1,6 +1,6 @@
 /*
  * 云端接入协议编解码模块：
- * 1. 串口配网帧解析：CCI1（临时派生密码）与 CCP1（持久化长期凭据）
+ * 1. 串口配网帧解析：CCP1（持久化长期凭据）
  * 2. NTP 授时响应校验与 UTC 毫秒换算
  * 3. MQTT 3.1.1 上行报文构造：CONNECT、PUBLISH（批量采样/即时事件/整卷 sealed/状态 state）、SUBSCRIBE
  * 4. MQTT 下行消息解析：整卷入库回执（CC1-<SHA-256>）与在线批次控制指令（B1）
@@ -31,8 +31,6 @@
 #define NTP_UNIX_EPOCH_DELTA_SEC 2208988800u       // 1900-01-01 到 1970-01-01 的秒数差
 #define MIN_VALID_UNIX_SEC       1704067200u       // 2024-01-01 00:00:00 UTC
 #define MAX_VALID_UNIX_SEC       2147483648u       // 2038-01-19 03:14:08 UTC
-#define MIN_VALID_UNIX_MS        1704067200000ULL
-#define MAX_VALID_UNIX_MS        2147483648000ULL
 #define CONTROL_MAX_TTL_MS       45000ULL          // 下行控制指令允许的最大剩余有效期
 
 /* ========================== 通用文本解析与校验辅助 ========================== */
@@ -91,56 +89,6 @@ static uint64_t parse_13digit_ms(const char digits[14])
 }
 
 /* ========================== 串口云凭据帧解析 ========================== */
-
-// 解析 CCI1 临时配网帧：CCI1=<host>:<device>:<boot16>:<epoch13>:<hour10>:<pass64>:<crc8>
-bool cloud_decode(const char *line, size_t size, CloudLogin *login)
-{
-    if (size < 16 || size > 300 || memcmp(line, "CCI1=", 5) != 0) {
-        return false;
-    }
-    if (!verify_frame_crc(line, size)) {
-        return false;
-    }
-
-    const char *p = line + 5;
-    const char *end = line + size - 8;
-    char epoch_str[14];
-    CloudLogin parsed = {0};
-
-    if (!read_colon_field(&p, end, parsed.host, sizeof(parsed.host), ALLOWED_HOST)) {
-        return false;
-    }
-    if (!read_colon_field(&p, end, parsed.device, sizeof(parsed.device), ALLOWED_ID)) {
-        return false;
-    }
-    if (!read_colon_field(&p, end, parsed.boot, sizeof(parsed.boot), ALLOWED_HEX) ||
-        strlen(parsed.boot) != 16) {
-        return false;
-    }
-    if (!read_colon_field(&p, end, epoch_str, sizeof(epoch_str), ALLOWED_DIGITS) ||
-        strlen(epoch_str) != 13) {
-        return false;
-    }
-    if (!read_colon_field(&p, end, parsed.hour, sizeof(parsed.hour), ALLOWED_DIGITS) ||
-        strlen(parsed.hour) != 10) {
-        return false;
-    }
-    if (!read_colon_field(&p, end, parsed.password, sizeof(parsed.password), ALLOWED_HEX) ||
-        strlen(parsed.password) != 64) {
-        return false;
-    }
-    if (p != end || !has_valid_iotda_host(parsed.host)) {
-        return false;
-    }
-
-    parsed.epoch_ms = parse_13digit_ms(epoch_str);
-    if (parsed.epoch_ms < MIN_VALID_UNIX_MS || parsed.epoch_ms >= MAX_VALID_UNIX_MS) {
-        return false;
-    }
-
-    *login = parsed;
-    return true;
-}
 
 // 解析 CCP1 持久化凭据帧：CCP1=<host>:<device>:<hex_secret>:<crc8>
 bool profile_decode(const char *line, size_t size, CloudProfile *out)
@@ -222,24 +170,27 @@ uint64_t ntp_epoch(const uint8_t reply[48], const uint8_t nonce[8])
 
 /* ========================== MQTT 3.1.1 报文编码工具 ========================== */
 
-// 回填固定报头（报文类型 + 1 或 2 字节剩余长度）；调用前载荷已从 dst + 3 处开始写入。
-static size_t finalize_mqtt_packet(uint8_t *dst, size_t total_with_reserve, uint8_t packet_type)
+// 回填固定报头（报文类型 + 1..3 字节剩余长度）；调用前载荷已从 dst + reserve 处开始写入。
+static size_t finalize_mqtt_packet(uint8_t *dst, size_t end_pos, size_t reserve, uint8_t packet_type)
 {
-    size_t remaining = total_with_reserve - 3;
-    if (remaining > 16383) {
+    size_t remaining = end_pos - reserve;
+    size_t max_rem = reserve == 4 ? 2097151u : 16383u;
+    if (remaining > max_rem) {
         return 0;
     }
     dst[0] = packet_type;
-    if (remaining < 128) {
-        // 剩余长度仅需 1 字节，将载荷整体前移 1 字节紧贴报头
-        dst[1] = (uint8_t)remaining;
-        memmove(dst + 2, dst + 3, remaining);
-        return total_with_reserve - 1;
+    size_t hdr = 1;
+    size_t n = remaining;
+    do {
+        uint8_t byte = (uint8_t)(n & 0x7fu);
+        n >>= 7;
+        dst[hdr++] = n ? (uint8_t)(byte | 0x80u) : byte;
+    } while (n > 0);
+
+    if (hdr < reserve) {
+        memmove(dst + hdr, dst + reserve, remaining);
     }
-    // 剩余长度需要 2 字节（低 7 位带延续标志 0x80，高 7 位存商）
-    dst[1] = (uint8_t)((remaining % 128) | 0x80u);
-    dst[2] = (uint8_t)(remaining / 128);
-    return total_with_reserve;
+    return hdr + remaining;
 }
 
 // 按 MQTT 规范写入大端 2 字节长度前缀 + UTF-8 字符串内容。
@@ -250,6 +201,27 @@ static size_t write_mqtt_string(uint8_t *dst, const char *s)
     dst[1] = (uint8_t)(len & 0xffu);
     memcpy(dst + 2, s, len);
     return len + 2;
+}
+
+static int format_device_topic(char topic[160], const char *device, const char *dir)
+{
+    int len = snprintf(topic, 160, "$oc/devices/%s/sys/messages/%s", device, dir);
+    return (len > 0 && (size_t)len < 160) ? len : 0;
+}
+
+// 写入 QoS1 PUBLISH 可变头（上行主题 + Packet ID），空间不足或参数非法时返回 0。
+static size_t begin_publish(uint8_t *dst, size_t cap, size_t reserve,
+                            const char *device, uint16_t id, size_t min_tail)
+{
+    char topic[160];
+    int topic_len = format_device_topic(topic, device, "up");
+    if (id == 0 || topic_len == 0 || cap < reserve + (size_t)topic_len + 4 + min_tail) {
+        return 0;
+    }
+    size_t pos = reserve + write_mqtt_string(dst + reserve, topic);
+    dst[pos++] = (uint8_t)(id >> 8);
+    dst[pos++] = (uint8_t)(id & 0xffu);
+    return pos;
 }
 
 size_t mqtt_connect_packet(uint8_t *dst, size_t cap, const CloudLogin *c)
@@ -275,28 +247,19 @@ size_t mqtt_connect_packet(uint8_t *dst, size_t cap, const CloudLogin *c)
     pos += write_mqtt_string(dst + pos, client_id);
     pos += write_mqtt_string(dst + pos, c->device);
     pos += write_mqtt_string(dst + pos, c->password);
-    return finalize_mqtt_packet(dst, pos, MQTT_HDR_CONNECT);
+    return finalize_mqtt_packet(dst, pos, 3, MQTT_HDR_CONNECT);
 }
 
 size_t mqtt_publish_packet(uint8_t *dst, size_t cap, const Config *cfg, uint16_t id,
                            const Sample *samples, size_t count, const Event *event)
 {
-    char topic[160];
     const char prefix[] = "{\"records\":[";
-    int topic_len = snprintf(topic, sizeof(topic), "$oc/devices/%s/sys/messages/up", cfg->device);
-
     // 报文 ID 必须非 0；事件模式与批量采样模式二选一互斥
     bool valid_mode = event ? (count == 0) : (count > 0 && count <= 30 && samples != NULL);
-    if (id == 0 || topic_len <= 0 || (size_t)topic_len >= sizeof(topic) || !valid_mode) {
+    size_t pos = valid_mode ? begin_publish(dst, cap, 3, cfg->device, id, sizeof(prefix) + 3) : 0;
+    if (pos == 0) {
         return 0;
     }
-    if (cap < 10 + (size_t)topic_len + sizeof(prefix)) {
-        return 0;
-    }
-
-    size_t pos = 3 + write_mqtt_string(dst + 3, topic);
-    dst[pos++] = (uint8_t)(id >> 8);
-    dst[pos++] = (uint8_t)(id & 0xffu);
     memcpy(dst + pos, prefix, sizeof(prefix) - 1);
     pos += sizeof(prefix) - 1;
 
@@ -316,14 +279,14 @@ size_t mqtt_publish_packet(uint8_t *dst, size_t cap, const Config *cfg, uint16_t
 
     dst[pos++] = ']';
     dst[pos++] = '}';
-    return finalize_mqtt_packet(dst, pos, MQTT_HDR_PUBLISH_QOS1);
+    return finalize_mqtt_packet(dst, pos, 3, MQTT_HDR_PUBLISH_QOS1);
 }
 
 size_t mqtt_subscribe(uint8_t *dst, size_t cap, const char *device)
 {
     char topic[160];
-    int topic_len = snprintf(topic, sizeof(topic), "$oc/devices/%s/sys/messages/down", device);
-    if (topic_len < 1 || (size_t)topic_len >= sizeof(topic) || cap < (size_t)topic_len + 8) {
+    int topic_len = format_device_topic(topic, device, "down");
+    if (topic_len == 0 || cap < (size_t)topic_len + 8) {
         return 0;
     }
 
@@ -332,7 +295,7 @@ size_t mqtt_subscribe(uint8_t *dst, size_t cap, const char *device)
     dst[4] = 1;
     size_t pos = 5 + write_mqtt_string(dst + 5, topic);
     dst[pos++] = 0;
-    return finalize_mqtt_packet(dst, pos, MQTT_HDR_SUBSCRIBE);
+    return finalize_mqtt_packet(dst, pos, 3, MQTT_HDR_SUBSCRIBE);
 }
 
 /* ========================== MQTT 下行消息解析（回执与批次控制） ========================== */
@@ -381,12 +344,9 @@ static bool read_json_string(const char **cursor, const char *end,
 static const char *extract_downlink_content(const uint8_t *body, size_t *size, const char *device)
 {
     char expected_topic[160];
-    int topic_len = snprintf(expected_topic, sizeof(expected_topic),
-                             "$oc/devices/%s/sys/messages/down", device);
-    if (topic_len < 1 || (size_t)topic_len >= sizeof(expected_topic)) {
-        return NULL;
-    }
-    if (*size <= (size_t)topic_len + 2 || body[0] != 0 || body[1] != (uint8_t)topic_len ||
+    int topic_len = format_device_topic(expected_topic, device, "down");
+    if (topic_len == 0 || *size <= (size_t)topic_len + 2 ||
+        body[0] != 0 || body[1] != (uint8_t)topic_len ||
         memcmp(body + 2, expected_topic, (size_t)topic_len) != 0) {
         return NULL;
     }
@@ -533,26 +493,19 @@ bool mqtt_control(const uint8_t *body, size_t n, const char *device, const char 
 size_t mqtt_state(uint8_t *dst, size_t cap, const char *device, uint16_t id, const char *session,
                   const Trip *t, uint64_t now, bool writable)
 {
-    char topic[160];
-    char batch_json[28] = "null";
-    char op_json[36] = "null";
-
-    int topic_len = snprintf(topic, sizeof(topic), "$oc/devices/%s/sys/messages/up", device);
-    if (id == 0 || topic_len < 1 || (size_t)topic_len >= sizeof(topic) ||
-        cap <= (size_t)topic_len + 7) {
+    size_t pos = begin_publish(dst, cap, 3, device, id, 1);
+    if (pos == 0) {
         return 0;
     }
 
+    char batch_json[28] = "null";
+    char op_json[36] = "null";
     if (t->batch[0] != '\0') {
         snprintf(batch_json, sizeof(batch_json), "\"%s\"", t->batch);
     }
     if (t->version != 0) {
         snprintf(op_json, sizeof(op_json), "\"%s\"", t->operation);
     }
-
-    size_t pos = 3 + write_mqtt_string(dst + 3, topic);
-    dst[pos++] = (uint8_t)(id >> 8);
-    dst[pos++] = (uint8_t)(id & 0xffu);
 
     int body_len = snprintf((char *)dst + pos, cap - pos,
                             "{\"state\":{\"session\":\"%s\",\"batchId\":%s,"
@@ -563,7 +516,7 @@ size_t mqtt_state(uint8_t *dst, size_t cap, const char *device, uint16_t id, con
     if (body_len <= 0 || (size_t)body_len >= cap - pos) {
         return 0;
     }
-    return finalize_mqtt_packet(dst, pos + (size_t)body_len, MQTT_HDR_PUBLISH_QOS1);
+    return finalize_mqtt_packet(dst, pos + (size_t)body_len, 3, MQTT_HDR_PUBLISH_QOS1);
 }
 
 /* ========================== 整卷封包与原地 JSON 字符串转义 ========================== */
@@ -622,13 +575,11 @@ size_t mqtt_seal(uint8_t *dst, size_t cap, const Volume *v, uint16_t id,
     };
 
     // 整卷报文长度可能超过 16383 字节（需要 3 字节 MQTT 剩余长度），因此预留 4 字节固定报头
-    char topic[160];
-    snprintf(topic, sizeof(topic), "$oc/devices/%s/sys/messages/up", v->device);
-    size_t pos = 4 + write_mqtt_string(dst + 4, topic);
-    dst[pos++] = (uint8_t)(id >> 8);
-    dst[pos++] = (uint8_t)(id & 0xffu);
-
     const char prefix[] = "{\"sealed\":[\"";
+    size_t pos = begin_publish(dst, cap, 4, v->device, id, sizeof(prefix) + 3);
+    if (pos == 0) {
+        return 0;
+    }
     memcpy(dst + pos, prefix, sizeof(prefix) - 1);
     pos += sizeof(prefix) - 1;
 
@@ -673,18 +624,5 @@ size_t mqtt_seal(uint8_t *dst, size_t cap, const Volume *v, uint16_t id,
     size_t expanded_end = pos + extra_bytes;
     expand_ndjson_to_json_strings_inplace(dst, ndjson_start, pos, extra_bytes);
     memcpy(dst + expanded_end, "\"]}", 3);
-
-    size_t remaining = expanded_end + 3 - 4;
-    dst[0] = MQTT_HDR_PUBLISH_QOS1;
-    dst[1] = (uint8_t)((remaining & 0x7fu) | 0x80u);
-    dst[2] = (uint8_t)((remaining >> 7) & 0x7fu);
-    if (remaining >= 16384) {
-        dst[2] |= 0x80u;
-        dst[3] = (uint8_t)(remaining >> 14);
-        return expanded_end + 3;
-    }
-
-    // 剩余长度小于 16384 时仅占 2 字节，载荷前移 1 字节
-    memmove(dst + 3, dst + 4, remaining);
-    return expanded_end + 2;
+    return finalize_mqtt_packet(dst, expanded_end + 3, 4, MQTT_HDR_PUBLISH_QOS1);
 }
