@@ -94,18 +94,11 @@ async function deriveAuthorization(
   if (!region) {
     const stringToSign = ['SDK-HMAC-SHA256', date, canonicalHash].join('\n')
     const signature = toHex(await hmacSha256(utf8.encode(sk), stringToSign))
-    return (
-      'SDK-HMAC-SHA256 Access=' +
-      ak +
-      ', SignedHeaders=' +
-      signedHeaders +
-      ', Signature=' +
-      signature
-    )
+    return `SDK-HMAC-SHA256 Access=${ak}, SignedHeaders=${signedHeaders}, Signature=${signature}`
   }
 
   // V11 派生密钥流程：HMAC(AK, SK) -> HKDF 单块扩展 (info || 0x01) -> 十六进制派生密钥
-  const info = date.slice(0, 8) + '/' + region + '/iotda'
+  const info = `${date.slice(0, 8)}/${region}/iotda`
   const prk = await hmacSha256(utf8.encode(ak), utf8.encode(sk))
   const infoBytes = utf8.encode(info)
   const expandInput = new Uint8Array(infoBytes.length + 1)
@@ -115,16 +108,7 @@ async function deriveAuthorization(
 
   const stringToSign = ['V11-HMAC-SHA256', date, info, canonicalHash].join('\n')
   const signature = toHex(await hmacSha256(utf8.encode(derivedKeyHex), stringToSign))
-  return (
-    'V11-HMAC-SHA256 Credential=' +
-    ak +
-    '/' +
-    info +
-    ', SignedHeaders=' +
-    signedHeaders +
-    ', Signature=' +
-    signature
-  )
+  return `V11-HMAC-SHA256 Credential=${ak}/${info}, SignedHeaders=${signedHeaders}, Signature=${signature}`
 }
 
 // 调用华为云 IoTDA v5 设备消息下发接口（用于下发 CC1 整卷回执和 B1 批次控制指令）。
@@ -153,7 +137,7 @@ export async function sendMessage(
   }
 
   const host = new URL(endpoint).host
-  const path = '/v5/iot/' + project + '/devices/' + device + '/messages'
+  const path = `/v5/iot/${project}/devices/${device}/messages`
   const body = JSON.stringify(payload)
   const sdkDate = new Date(now).toISOString().replace(/[:-]|\.\d{3}/g, '')
   const signedHeaders = 'content-type;host;x-sdk-date'

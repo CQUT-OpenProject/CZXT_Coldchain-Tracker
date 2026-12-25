@@ -9,8 +9,9 @@
  * - 指令超时后在接口层标记为 uncertain 并锁定新操作，直到设备真实回报新版本（applied）或确认未变（expired）。
  */
 
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
+import { isJsonContentType } from './query'
 import { identifier, isObject, InvalidRecord, uint } from './records'
 import { sendMessage, type Downlink } from './volume'
 
@@ -19,12 +20,18 @@ const OPERATION_TTL_MS = 40_000 // 下行 B1 控制指令有效期 40s
 const MIN_SUBMIT_INTERVAL_MS = 5_000 // 单台设备两次操作最小间隔 5s
 
 const isOperationId = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{32}$/.test(s)
-
+const isSession = (s: unknown): s is string => typeof s === 'string' && /^[a-f0-9]{16}$/.test(s)
 const isTripBatchId = (s: unknown): s is string =>
   identifier(s) && s.length <= 24 && !['host-diagnostics', 'board-diagnostics'].includes(s)
+const isNullableTripBatch = (s: unknown): s is string | null => s === null || isTripBatchId(s)
 
 const ACTIVE_BATCH_SUBQUERY =
   "(SELECT batch_id FROM batches WHERE device_id=devices.device_id AND status='active')"
+const OPERATION_COLS =
+  'operation_id AS operationId,version AS expectedVersion,target AS batchId,status,expires AS expiresAtMs,effective AS effectiveAtMs,submitted'
+
+const fail = (c: Context, status: 400 | 404 | 409 | 429, code: string, message: string) =>
+  c.json({ error: { code, message } }, status)
 
 /*
  * 根据设备实时上报的状态心跳推进数据库状态（3 条语句在同一 D1 事务批处理中按顺序执行）：
@@ -44,11 +51,10 @@ export async function reconcile(db: D1Database, device: string, report: unknown,
 
   if (
     Object.keys(report).length !== 7 ||
-    typeof session !== 'string' ||
-    !/^[a-f0-9]{16}$/.test(session) ||
+    !isSession(session) ||
     !uint(version) ||
     version > 4294967295 ||
-    !(batchId === null || isTripBatchId(batchId)) ||
+    !isNullableTripBatch(batchId) ||
     !uint(atMs) ||
     !uint(effectiveAtMs) ||
     effectiveAtMs > atMs ||
@@ -103,8 +109,7 @@ type OperationRow = {
   submitted: number
 }
 
-const SELECT_OPERATION_SQL = `SELECT operation_id AS operationId,version AS expectedVersion,target AS batchId,status,
-  expires AS expiresAtMs,effective AS effectiveAtMs,submitted FROM operations WHERE device_id=?`
+const SELECT_OPERATION_SQL = `SELECT ${OPERATION_COLS} FROM operations WHERE device_id=?`
 
 // 校验从数据库读出的操作行，并在超时未获设备确认时对外映射为 uncertain 状态。
 function formatOperationRow(row: OperationRow, now: number) {
@@ -113,7 +118,7 @@ function formatOperationRow(row: OperationRow, now: number) {
   if (
     !isOperationId(row.operationId) ||
     !uint(row.expectedVersion) ||
-    !(row.batchId === null || isTripBatchId(row.batchId)) ||
+    !isNullableTripBatch(row.batchId) ||
     !['applied', 'pending', 'expired'].includes(row.status) ||
     !uint(row.submitted) ||
     !uint(row.expiresAtMs) ||
@@ -144,8 +149,8 @@ async function readDeviceState(db: D1Database, device: string) {
   if (
     !uint(row.version) ||
     !uint(row.reported) ||
-    !(row.batchId === null || isTripBatchId(row.batchId)) ||
-    !(row.session === null || /^[a-f0-9]{16}$/.test(row.session)) ||
+    !isNullableTripBatch(row.batchId) ||
+    !(row.session === null || isSession(row.session)) ||
     ![0, 1].includes(row.writable)
   ) {
     throw new Error('设备状态损坏')
@@ -180,20 +185,14 @@ management.use('*', async (c, next) => {
 
 management.get('/state', async (c) => {
   const record = await readDeviceState(c.env.DB, c.req.param('deviceId') ?? '')
-  if (!record) {
-    return c.json({ error: { code: 'NOT_FOUND', message: '设备不存在' } }, 404)
-  }
-  return c.json(record.state)
+  return record ? c.json(record.state) : fail(c, 404, 'NOT_FOUND', '设备不存在')
 })
 
 management.get('/operations/:id', async (c) => {
   const row = await c.env.DB.prepare(SELECT_OPERATION_SQL + ' AND operation_id=?')
     .bind(c.req.param('deviceId') ?? '', c.req.param('id'))
     .first<OperationRow>()
-  if (!row) {
-    return c.json({ error: { code: 'NOT_FOUND', message: '操作不存在' } }, 404)
-  }
-  return c.json(formatOperationRow(row, Date.now()))
+  return row ? c.json(formatOperationRow(row, Date.now())) : fail(c, 404, 'NOT_FOUND', '操作不存在')
 })
 
 management.post(
@@ -202,23 +201,13 @@ management.post(
   async (c) => {
     const device = c.req.param('deviceId') ?? ''
     const db = c.env.DB
-    const contentType = c.req.header('content-type')?.split(';')[0].trim().toLowerCase()
-    if (!identifier(device) || contentType !== 'application/json') {
+    if (!identifier(device) || !isJsonContentType(c.req.header('content-type'))) {
       return c.body(null, 415)
     }
 
-    const respondInvalid = () =>
-      c.json({ error: { code: 'INVALID_QUERY', message: '操作参数无效' } }, 400)
+    const respondInvalid = () => fail(c, 400, 'INVALID_QUERY', '操作参数无效')
     const respondConflict = () =>
-      c.json(
-        {
-          error: {
-            code: 'CONFLICT',
-            message: '设备离线、不可写、批次已存在或状态已变化，请刷新'
-          }
-        },
-        409
-      )
+      fail(c, 409, 'CONFLICT', '设备离线、不可写、批次已存在或状态已变化，请刷新')
 
     // 1. 解析并校验请求体（严格限定 3 个字段：operationId / expectedVersion / batchId）
     let body: unknown
@@ -235,7 +224,7 @@ management.post(
       !isOperationId(operationId) ||
       !uint(expectedVersion) ||
       expectedVersion >= 4294967295 ||
-      !(targetBatch === null || isTripBatchId(targetBatch))
+      !isNullableTripBatch(targetBatch)
     ) {
       return respondInvalid()
     }
@@ -258,9 +247,7 @@ management.post(
 
     // 3. 核对设备当前在线、存储可写、版本号匹配、无未决操作且未触发 5 秒限流
     const record = await readDeviceState(db, device)
-    if (!record) {
-      return c.json({ error: { code: 'NOT_FOUND', message: '设备不存在' } }, 404)
-    }
+    if (!record) return fail(c, 404, 'NOT_FOUND', '设备不存在')
     const { session, state } = record
     const now = Date.now()
     const expires = now + OPERATION_TTL_MS
@@ -278,7 +265,7 @@ management.post(
       return respondConflict()
     }
     if (state.last && now - state.last.submitted < MIN_SUBMIT_INTERVAL_MS) {
-      return c.json({ error: { code: 'RATE_LIMITED', message: '操作过于频繁，请稍后重试' } }, 429)
+      return fail(c, 429, 'RATE_LIMITED', '操作过于频繁，请稍后重试')
     }
 
     // 4. 在数据库层再做一次条件原子插入（防并发竞争及批次编号重复）
@@ -290,8 +277,7 @@ management.post(
           AND writable=1 AND reported_at>?8
           AND NOT EXISTS(SELECT 1 FROM batches WHERE device_id=?1 AND batch_id=?3)
         ON CONFLICT DO NOTHING
-        RETURNING operation_id AS operationId,version AS expectedVersion,target AS batchId,status,
-          expires AS expiresAtMs,effective AS effectiveAtMs,submitted`)
+        RETURNING ${OPERATION_COLS}`)
       .bind(
         device,
         operationId,

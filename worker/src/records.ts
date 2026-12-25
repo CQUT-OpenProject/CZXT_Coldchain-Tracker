@@ -162,10 +162,10 @@ function splitIntoPacketChunks(samples: SampleRecord[]): SampleChunk[] {
   for (const sample of samples) {
     const atMs = sample.atMs
     // 若加入当前样本后时间跨度达到或超过 30 秒（或本包已满 30 条），先结算旧包
-    if (atMs !== null && Math.max(maxAt, atMs) - Math.min(minAt, atMs) >= 30_000) {
-      flushChunk()
-    }
-    if (currentSamples.length === 30) {
+    if (
+      currentSamples.length === 30 ||
+      (atMs !== null && Math.max(maxAt, atMs) - Math.min(minAt, atMs) >= 30_000)
+    ) {
       flushChunk()
     }
 

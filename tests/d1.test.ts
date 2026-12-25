@@ -1,8 +1,12 @@
+import { createHash, randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createTestHarness, unstable_splitSqlQuery } from 'wrangler'
 import { beforeAll, afterAll, beforeEach, describe, expect, test, vi } from 'vite-plus/test'
 import app from '../worker/src/index'
+import { authenticate } from '../worker/src/iotda'
+import { reconcile } from '../worker/src/management'
 import { parseRecord, storeRecords, InvalidRecord } from '../worker/src/records'
+import { decodeVolume } from '../worker/src/volume'
 import examples from '../docs/api/examples.json'
 
 let platform: ReturnType<typeof createTestHarness>
@@ -12,8 +16,16 @@ const base = '/api/v1/devices/demo-01/'
 const range = '?batchId=trip-01&fromMs=1797465600000&toMs=1797465610000'
 const sample = examples.samples.items[0].record
 const event = examples.alerts.items[0].record
+const downlinkConfig = {
+  IOTDA_API_ENDPOINT: 'https://iotda.cn-north-4.myhuaweicloud.com',
+  IOTDA_PROJECT_ID: 'a'.repeat(32),
+  IOTDA_ACCESS_KEY: 'test',
+  IOTDA_SECRET_KEY: 'test'
+}
 const write = async (records: unknown[], time = 100) =>
   storeRecords(db, device, records.map(parseRecord), time)
+const count = async (table: 'packets' | 'records') =>
+  (await db.prepare(`SELECT count(*) AS count FROM ${table}`).first<{ count: number }>())?.count
 
 beforeAll(async () => {
   platform = createTestHarness({ workers: [{ configPath: './wrangler.jsonc' }] })
@@ -191,20 +203,10 @@ describe('查询与入库', () => {
       alarm: 'normal'
     }))
     await write(samples, 123)
-    const packet = await db
-      .prepare('SELECT count(*) AS count FROM packets')
-      .first<{ count: number }>()
-    expect(packet?.count).toBe(1)
-    const records = await db
-      .prepare('SELECT count(*) AS count FROM records')
-      .first<{ count: number }>()
-    expect(records?.count).toBe(0)
+    expect(await count('packets')).toBe(1)
+    expect(await count('records')).toBe(0)
     const result = await get(
-      'samples?batchId=trip-01&fromMs=' +
-        samples[0].atMs +
-        '&toMs=' +
-        (samples[29].atMs! + 1) +
-        '&limit=30'
+      `samples?batchId=trip-01&fromMs=${samples[0].atMs}&toMs=${samples[29].atMs! + 1}&limit=30`
     )
     expect(result.items).toHaveLength(30)
     expect(result.items.map((item: { record: { seq: number } }) => item.record.seq)).toEqual(
@@ -254,21 +256,7 @@ describe('查询与入库', () => {
       123
     )
     expect(await get('analysis' + range)).toEqual({
-      stats: {
-        count: 2,
-        low: 0,
-        normal: 1,
-        high: 1,
-        failed: 1,
-        min: 8,
-        max: 9,
-        mean: 8.5
-      },
-      series: [
-        { atMs: sample.atMs, valueC: 9 },
-        { atMs: sample.atMs! + 3000, valueC: null },
-        { atMs: sample.atMs! + 6000, valueC: 8 }
-      ],
+      ...examples.analysis,
       recent: examples.samples.items.map((item) => ({ ...item, receivedAtMs: 123 })).reverse()
     })
   })
@@ -293,7 +281,6 @@ describe('查询与入库', () => {
 })
 describe('IoTDA 回调和整卷确认', () => {
   test('华为云官方签名示例和时间窗口', async () => {
-    const { authenticate } = await import('../worker/src/iotda')
     const headers = new Headers({
       nonce: '8b9b796d388d49bba43adaa53aaf5bc4',
       timestamp: '1675654743514',
@@ -304,7 +291,6 @@ describe('IoTDA 回调和整卷确认', () => {
   })
 
   test('仅允许已签名且与设备和主题匹配的上报，重复消息幂等', async () => {
-    const { randomBytes, createHash } = await import('node:crypto')
     const token = randomBytes(16).toString('hex')
     const timestamp = String(Date.now()),
       nonce = randomBytes(16).toString('hex')
@@ -345,16 +331,20 @@ describe('IoTDA 回调和整卷确认', () => {
       operationId: null
     }
     await db.exec("UPDATE batches SET status='closed'")
-    expect((await send({ state }, 'bad')).status).toBe(401)
-    expect((await send({ state, records: [sample] })).status).toBe(400)
-    expect((await send({ state: { ...state, session: 'bad' } })).status).toBe(400)
+    for (const [body, status, sig, topic] of [
+      [{ state }, 401, 'bad'],
+      [{ state, records: [sample] }, 400],
+      [{ state: { ...state, session: 'bad' } }, 400],
+      [{ sealed: ['{'] }, 400],
+      [[sample], 400, signature, 'other'],
+      [[{ ...sample, deviceId: 'other' }], 400]
+    ] as const) {
+      expect((await send(body, sig, topic)).status).toBe(status)
+    }
     expect((await send({ state: { ...state, atMs: Date.now() - 26000 } })).status).toBe(200)
     expect((await get('state')).online).toBe(false)
     expect((await send({ state })).status).toBe(200)
     expect((await get('state')).online).toBe(true)
-    expect((await send({ sealed: ['{'] })).status).toBe(400)
-    expect((await send([sample], signature, 'other')).status).toBe(400)
-    expect((await send([{ ...sample, deviceId: 'other' }])).status).toBe(400)
     expect(await get('latest')).toBeNull()
     for (let i = 0; i < 2; i++) expect((await send([sample, event])).status).toBe(200)
     expect((await get('samples' + range)).items).toHaveLength(1)
@@ -363,48 +353,28 @@ describe('IoTDA 回调和整卷确认', () => {
     const payload = { sealed: [JSON.stringify(next)] }
     expect((await send(payload)).status).toBe(503)
     expect((await get('samples' + range)).items).toHaveLength(2)
-    const config = {
-      IOTDA_API_ENDPOINT: 'https://iotda.cn-north-4.myhuaweicloud.com',
-      IOTDA_PROJECT_ID: 'a'.repeat(32),
-      IOTDA_ACCESS_KEY: 'test',
-      IOTDA_SECRET_KEY: 'test'
-    }
     const instanceConfig = {
-      ...config,
+      ...downlinkConfig,
       IOTDA_API_ENDPOINT: 'https://example.st1.iotda-app.cn-north-4.myhuaweicloud.com'
     }
     const receipts: string[] = []
+    let expectedAuth = /^SDK-HMAC-SHA256 .*Signature=[a-f0-9]{64}$/
     const down = vi.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
-      const auth = new Headers(options?.headers).get('Authorization') ?? ''
-      expect(auth).toMatch(/^SDK-HMAC-SHA256 .*Signature=[a-f0-9]{64}$/)
+      expect(new Headers(options?.headers).get('Authorization') ?? '').toMatch(expectedAuth)
       receipts.push(JSON.parse(options?.body as string).message)
       return new Response(null, { status: 201 })
     })
     vi.stubGlobal('fetch', down)
     try {
       down.mockRejectedValueOnce(new DOMException('下行超时', 'TimeoutError'))
-      expect((await send(payload, undefined, undefined, config)).status).toBe(503)
-      expect((await send(payload, undefined, undefined, config)).status).toBe(200)
+      expect((await send(payload, undefined, undefined, downlinkConfig)).status).toBe(503)
+      expect((await send(payload, undefined, undefined, downlinkConfig)).status).toBe(200)
       expect((await get('samples' + range)).items).toHaveLength(2)
-      down.mockImplementationOnce(async (_url: RequestInfo | URL, options?: RequestInit) => {
-        receipts.push(JSON.parse(options?.body as string).message)
-        const auth = new Headers(options?.headers).get('Authorization') ?? ''
-        expect(auth).toMatch(
-          /^V11-HMAC-SHA256 Credential=test\/\d{8}\/cn-north-4\/iotda, SignedHeaders=content-type;host;x-sdk-date, Signature=[a-f0-9]{64}$/
-        )
-        return new Response(null, { status: 201 })
-      })
+      expectedAuth =
+        /^V11-HMAC-SHA256 Credential=test\/\d{8}\/cn-north-4\/iotda, SignedHeaders=content-type;host;x-sdk-date, Signature=[a-f0-9]{64}$/
       expect((await send(payload, undefined, undefined, instanceConfig)).status).toBe(200)
-      expect(
-        (
-          await send(
-            { sealed: [JSON.stringify({ ...next, volumeId: 'conflict' })] },
-            undefined,
-            undefined,
-            config
-          )
-        ).status
-      ).toBe(500)
+      const conflict = { sealed: [JSON.stringify({ ...next, volumeId: 'conflict' })] }
+      expect((await send(conflict, undefined, undefined, downlinkConfig)).status).toBe(500)
       const receipt = 'CC1-' + createHash('sha256').update(payload.sealed[0]).digest('hex')
       expect(receipts).toEqual([receipt, receipt])
     } finally {
@@ -413,8 +383,6 @@ describe('IoTDA 回调和整卷确认', () => {
   })
 
   test('封卷按原文确认，重复、混卷和异文不能误确认', async () => {
-    const { decodeVolume } = await import('../worker/src/volume')
-    const { createHash } = await import('node:crypto')
     const lines = [sample, { ...sample, seq: sample.seq + 1 }].map((x) => JSON.stringify(x))
     const volume = await decodeVolume(lines)
     expect(volume.receipt).toBe(
@@ -454,17 +422,10 @@ describe('批次管理', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ operationId: id.repeat(32), batchId, expectedVersion })
       },
-      {
-        DB: db,
-        IOTDA_API_ENDPOINT: 'https://iotda.cn-north-4.myhuaweicloud.com',
-        IOTDA_PROJECT_ID: 'a'.repeat(32),
-        IOTDA_ACCESS_KEY: 'test',
-        IOTDA_SECRET_KEY: 'test'
-      }
+      { DB: db, ...downlinkConfig }
     )
 
   test('仅在线执行，竞争操作只下发一次，重连对账后允许结束，旧卷可补传', async () => {
-    const { reconcile } = await import('../worker/src/management')
     await db.exec("DELETE FROM batches WHERE status='active'")
     expect((await command('a', 'A')).status).toBe(409)
     const now = Date.now()
@@ -474,22 +435,18 @@ describe('批次管理', () => {
       commands.push(JSON.parse(options.body as string))
       return new Response(null, { status: 201 })
     })
-    const state: {
-      session: string
-      batchId: string | null
-      version: number
-      operationId: string | null
-      effectiveAtMs: number
-      atMs: number
-      writable: boolean
-    } = {
+    const state = {
       session: '0'.repeat(16),
-      batchId: null,
+      batchId: null as string | null,
       version: 0,
-      operationId: null,
+      operationId: null as string | null,
       effectiveAtMs: 0,
       atMs: now,
       writable: true
+    }
+    const syncState = async (offset: number, patch: Partial<typeof state> = {}) => {
+      nowSpy.mockReturnValue(now + offset)
+      await reconcile(db, device, Object.assign(state, { atMs: now + offset }, patch), Date.now())
     }
     try {
       await reconcile(db, device, state, now)
@@ -499,47 +456,29 @@ describe('批次管理', () => {
       expect((await command('b', 'B')).status).toBe(409)
       expect(commands).toEqual([
         {
-          message: 'B1:' + state.session + ':0:' + 'a'.repeat(32) + ':' + (now + 40000) + ':A:',
+          message: `B1:${state.session}:0:${'a'.repeat(32)}:${now + 40000}:A:`,
           ttl: 0
         }
       ])
       expect((await get('state')).batchId).toBeNull()
-      const update = async (
-        version: number,
-        batchId: string | null,
-        id: string,
-        offset: number
-      ) => {
-        nowSpy.mockReturnValue(now + offset)
-        Object.assign(state, {
-          version,
-          batchId,
-          operationId: id.repeat(32),
-          atMs: now + offset,
-          effectiveAtMs: now + offset
-        })
-        await reconcile(db, device, state, Date.now())
-      }
-      await update(1, 'A', 'a', 1000)
+      await syncState(1000, {
+        version: 1,
+        batchId: 'A',
+        operationId: 'a'.repeat(32),
+        effectiveAtMs: now + 1000
+      })
       expect((await command('b', 'B', 1)).status).toBe(429)
       nowSpy.mockReturnValue(now + 10000)
       expect((await command('b', 'B', 1)).status).toBe(202)
       nowSpy.mockReturnValue(now + 51000)
       expect((await get('operations/' + 'b'.repeat(32))).status).toBe('uncertain')
-      await reconcile(
-        db,
-        device,
-        {
-          ...state,
-          session: 'f'.repeat(16),
-          version: 2,
-          batchId: 'B',
-          operationId: 'b'.repeat(32),
-          effectiveAtMs: now + 30000,
-          atMs: Date.now()
-        },
-        Date.now()
-      )
+      await syncState(51000, {
+        session: 'f'.repeat(16),
+        version: 2,
+        batchId: 'B',
+        operationId: 'b'.repeat(32),
+        effectiveAtMs: now + 30000
+      })
       expect((await get('state')).batchId).toBe('B')
       await write([
         { ...sample, batchId: 'A' },
@@ -547,7 +486,12 @@ describe('批次管理', () => {
       ])
       expect(await get('latest?batchId=B')).toBeNull()
       expect((await command('c', null, 2)).status).toBe(202)
-      await update(3, null, 'c', 60000)
+      await syncState(60000, {
+        version: 3,
+        batchId: null,
+        operationId: 'c'.repeat(32),
+        effectiveAtMs: now + 60000
+      })
       expect(
         (await get('batches')).items.map((b: { batchId: string; status: string }) => [
           b.batchId,
@@ -558,8 +502,7 @@ describe('批次管理', () => {
         ['A', 'closed']
       ])
       expect((await command('d', 'C', 3)).status).toBe(202)
-      nowSpy.mockReturnValue(now + 101000)
-      await reconcile(db, device, { ...state, atMs: Date.now() }, Date.now())
+      await syncState(101000)
       expect((await get('state')).last.status).toBe('expired')
     } finally {
       vi.restoreAllMocks()

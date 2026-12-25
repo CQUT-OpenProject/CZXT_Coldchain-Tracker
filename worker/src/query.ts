@@ -11,6 +11,10 @@ import { identifier, uint } from './records'
 
 // 解码后游标尾部的固定校验后缀长度：1 字节分隔符 '.' + 32 字节 SHA-256 原始摘要
 const CURSOR_DIGEST_SUFFIX_LENGTH = 1 + 32
+const utf8 = new TextEncoder()
+
+export const isJsonContentType = (header: string | undefined) =>
+  header?.split(';')[0].trim().toLowerCase() === 'application/json'
 
 export class QueryError extends Error {
   constructor(
@@ -45,10 +49,7 @@ type CursorKey = [number | null, string, number | null]
 
 // 将排序键和查询上下文摘要编码为 URL 安全的 Base64 游标字符串。
 async function encodeCursor(scope: unknown[], key: CursorKey) {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(JSON.stringify([scope, key]))
-  )
+  const digest = await crypto.subtle.digest('SHA-256', utf8.encode(JSON.stringify([scope, key])))
   const digestBinary = String.fromCharCode(...new Uint8Array(digest))
   return btoa(JSON.stringify(key) + '.' + digestBinary)
     .replaceAll('+', '-')

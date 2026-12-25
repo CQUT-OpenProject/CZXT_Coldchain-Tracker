@@ -12,6 +12,7 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { reconcile } from './management'
+import { isJsonContentType } from './query'
 import { identifier, isObject, parseRecord, storeRecords, InvalidRecord } from './records'
 import { decodeVolume, sendMessage, type Downlink } from './volume'
 
@@ -93,7 +94,7 @@ push.post('/', bodyLimit({ maxSize: 65536, onError: (c) => c.body(null, 413) }),
   const token = c.env.IOTDA_PUSH_TOKEN
   if (!token || !/^[a-zA-Z0-9]{32}$/.test(token)) return c.body(null, 503)
   if (!(await authenticate(c.req.raw.headers, token, now))) return c.body(null, 401)
-  if (c.req.header('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+  if (!isJsonContentType(c.req.header('content-type'))) {
     return c.body(null, 415)
   }
 

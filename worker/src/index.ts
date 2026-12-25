@@ -308,66 +308,42 @@ app.get(devicePrefix + '/batches', async (c) => {
 const SAMPLES_PAGE_SQL = `SELECT s.value AS payload,
     json_extract(p.receipt_times,'$[' || s.key || ']') AS received_at
   FROM packets p, json_each(p.payload) s
-  WHERE p.device_id=? AND p.batch_id=?
-    AND p.last_at_ms>=? AND p.first_at_ms<?
-    AND json_extract(s.value,'$.atMs')>=? AND json_extract(s.value,'$.atMs')<?
-    AND (json_extract(s.value,'$.atMs'),p.boot_id,json_extract(s.value,'$.seq')) > (?,?,?)
-  ORDER BY json_extract(s.value,'$.atMs'),p.boot_id,json_extract(s.value,'$.seq') LIMIT ?`
+  WHERE p.device_id=?1 AND p.batch_id=?2
+    AND p.last_at_ms>=?3 AND p.first_at_ms<?4
+    AND json_extract(s.value,'$.atMs')>=?3 AND json_extract(s.value,'$.atMs')<?4
+    AND (json_extract(s.value,'$.atMs'),p.boot_id,json_extract(s.value,'$.seq')) > (?5,?6,?7)
+  ORDER BY json_extract(s.value,'$.atMs'),p.boot_id,json_extract(s.value,'$.seq') LIMIT ?8`
 
 const ALERTS_PAGE_SQL = `SELECT payload,received_at FROM records
-  WHERE device_id=? AND batch_id=? AND is_event=1 AND at_ms>=? AND at_ms<?
-    AND (at_ms,boot_id,seq) > (?,?,?)
-  ORDER BY at_ms,boot_id,seq LIMIT ?`
+  WHERE device_id=?1 AND batch_id=?2 AND is_event=1 AND at_ms>=?3 AND at_ms<?4
+    AND (at_ms,boot_id,seq) > (?5,?6,?7)
+  ORDER BY at_ms,boot_id,seq LIMIT ?8`
 
-async function formatRecordPage(
-  results: StoredRecordRow[],
-  limit: number,
-  expectEvent: boolean,
-  nextCursorFor: (key: [number | null, string, number | null]) => Promise<string>
-) {
-  const items = results.slice(0, limit).map((row) => unpackStoredRow(row, expectEvent))
-  const lastRecord = items[items.length - 1]?.record
-  const nextCursor =
-    results.length > limit && lastRecord
-      ? await nextCursorFor([
-          lastRecord.atMs,
-          lastRecord.bootId,
-          'seq' in lastRecord ? lastRecord.seq : lastRecord.eventSeq
-        ])
-      : null
-  return { items, nextCursor }
+function registerRecordPage(kind: 'samples' | 'alerts', sql: string, expectEvent: boolean) {
+  app.get(`${devicePrefix}/${kind}`, async (c) => {
+    const device = c.req.param('deviceId')
+    const { params, batch, from, to } = timeRange(c.req.url, true)
+    const page = await pagination(params, [device, kind, batch, from, to])
+    const db = c.env.DB
+    await ensureKnown(db, device, batch)
+
+    const cursorKey = page.after ?? [from, '', 0]
+    const { results } = await db
+      .prepare(sql)
+      .bind(device, batch, from, to, ...cursorKey, page.limit + 1)
+      .all<StoredRecordRow>()
+
+    const items = results.slice(0, page.limit).map((row) => unpackStoredRow(row, expectEvent))
+    const last = items[items.length - 1]?.record
+    const nextCursor =
+      results.length > page.limit && last
+        ? await page.next([last.atMs, last.bootId, 'seq' in last ? last.seq : last.eventSeq])
+        : null
+    return c.json({ items, nextCursor })
+  })
 }
 
-app.get(devicePrefix + '/samples', async (c) => {
-  const device = c.req.param('deviceId')
-  const { params, batch, from, to } = timeRange(c.req.url, true)
-  const page = await pagination(params, [device, 'samples', batch, from, to])
-  const db = c.env.DB
-  await ensureKnown(db, device, batch)
-
-  const cursorKey = page.after ?? [from, '', 0]
-  const { results } = await db
-    .prepare(SAMPLES_PAGE_SQL)
-    .bind(device, batch, from, to, from, to, ...cursorKey, page.limit + 1)
-    .all<StoredRecordRow>()
-
-  return c.json(await formatRecordPage(results, page.limit, false, page.next))
-})
-
-app.get(devicePrefix + '/alerts', async (c) => {
-  const device = c.req.param('deviceId')
-  const { params, batch, from, to } = timeRange(c.req.url, true)
-  const page = await pagination(params, [device, 'alerts', batch, from, to])
-  const db = c.env.DB
-  await ensureKnown(db, device, batch)
-
-  const cursorKey = page.after ?? [from, '', 0]
-  const { results } = await db
-    .prepare(ALERTS_PAGE_SQL)
-    .bind(device, batch, from, to, ...cursorKey, page.limit + 1)
-    .all<StoredRecordRow>()
-
-  return c.json(await formatRecordPage(results, page.limit, true, page.next))
-})
+registerRecordPage('samples', SAMPLES_PAGE_SQL, false)
+registerRecordPage('alerts', ALERTS_PAGE_SQL, true)
 
 export default app

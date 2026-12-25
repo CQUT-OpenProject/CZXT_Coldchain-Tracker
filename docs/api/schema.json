@@ -10,9 +10,28 @@
       "minimum": 0,
       "maximum": 9007199254740991
     },
+    "nullableUint": {
+      "anyOf": [{ "$ref": "#/definitions/uint" }, { "type": "null" }]
+    },
     "cursor": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,512}$"
+    },
+    "nullableCursor": {
+      "anyOf": [{ "$ref": "#/definitions/cursor" }, { "type": "null" }]
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200
+    },
+    "expectedVersion": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967294
+    },
+    "nullableTripId": {
+      "anyOf": [{ "$ref": "#/definitions/tripId" }, { "type": "null" }]
     },
     "temperature": {
       "oneOf": [
@@ -64,14 +83,7 @@
           "$ref": "#/definitions/uint"
         },
         "atMs": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableUint"
         },
         "seq": {
           "$ref": "#/definitions/uint"
@@ -131,14 +143,7 @@
           "$ref": "#/definitions/uint"
         },
         "atMs": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableUint"
         },
         "eventSeq": {
           "$ref": "#/definitions/uint"
@@ -234,24 +239,10 @@
           "$ref": "#/definitions/id"
         },
         "startedAtMs": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableUint"
         },
         "endedAtMs": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableUint"
         },
         "status": {
           "enum": ["active", "closed"]
@@ -280,9 +271,7 @@
           "$ref": "#/definitions/id"
         },
         "limit": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 200
+          "$ref": "#/definitions/limit"
         },
         "cursor": {
           "$ref": "#/definitions/cursor"
@@ -298,9 +287,7 @@
           "$ref": "#/definitions/id"
         },
         "limit": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 200
+          "$ref": "#/definitions/limit"
         },
         "cursor": {
           "$ref": "#/definitions/cursor"
@@ -358,14 +345,7 @@
                       "$ref": "#/definitions/uint"
                     },
                     "atMs": {
-                      "anyOf": [
-                        {
-                          "$ref": "#/definitions/uint"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
+                      "$ref": "#/definitions/nullableUint"
                     },
                     "valueC": {
                       "type": "number"
@@ -404,14 +384,7 @@
           }
         },
         "nextCursor": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/cursor"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableCursor"
         }
       },
       "required": ["items", "nextCursor"]
@@ -428,14 +401,7 @@
           }
         },
         "nextCursor": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/cursor"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableCursor"
         }
       },
       "required": ["items", "nextCursor"]
@@ -513,14 +479,7 @@
           }
         },
         "nextCursor": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/cursor"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableCursor"
         }
       },
       "required": ["items", "nextCursor"]
@@ -573,19 +532,10 @@
           "$ref": "#/definitions/operationId"
         },
         "expectedVersion": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 4294967294
+          "$ref": "#/definitions/expectedVersion"
         },
         "batchId": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/tripId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableTripId"
         }
       },
       "required": ["operationId", "expectedVersion", "batchId"]
@@ -598,19 +548,10 @@
           "$ref": "#/definitions/operationId"
         },
         "expectedVersion": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 4294967294
+          "$ref": "#/definitions/expectedVersion"
         },
         "batchId": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/tripId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableTripId"
         },
         "submitted": {
           "$ref": "#/definitions/uint"
@@ -619,14 +560,7 @@
           "$ref": "#/definitions/uint"
         },
         "effectiveAtMs": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/uint"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableUint"
         },
         "status": {
           "enum": ["pending", "uncertain", "expired", "applied"]
@@ -659,14 +593,7 @@
           "$ref": "#/definitions/uint"
         },
         "batchId": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/tripId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableTripId"
         },
         "remainingMs": {
           "type": "integer",
@@ -695,14 +622,7 @@
           "pattern": "^[0-9a-f]{16}$"
         },
         "batchId": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/tripId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/definitions/nullableTripId"
         },
         "operationId": {
           "anyOf": [
