@@ -72,7 +72,7 @@ vp run test:firmware
 python3 tests/firmware/provision_test.py
 
 # 交叉编译 H3863 持久化固件（启用 MQTT 上报与 LittleFS 持久化）
-COLDCHAIN_MQTT=1 COLDCHAIN_DURABLE=1 vp run build:firmware
+vp run build:firmware
 ```
 
 ### 构建 Android 端
@@ -89,10 +89,10 @@ cd android && ./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
 
 | 工程问题 | 对应知识点 | 本项目实现 |
 | --- | --- | --- |
-| 多周期任务重叠、采样缺口 | 处理机调度与抖动控制 | 以 `uapi_systick_get_ms` 为统一时基，1 s 时隙采样、3 s 测温；`Journal`、`Cloud`、`ColdWifi` 拆为独立任务并用消息队列解耦 |
-| 日志只追加不轮转、静默丢数据 | 文件空间管理与回收 | 仅用保留区 `0x30`（32 KiB，8 个 4 KiB 块），其中 4 块做日志卷槽位；诊断模式环形覆盖，正式模式收到 `CC1-<SHA-256>` 后回收，写满上报 `storage_full` 并前端告警 |
-| 写入未同步、掉电损坏 | 缓冲落盘与原子更新 | 采用“临时文件 + CRC32 + `lfs_rename` 原子替换 + 回读校验”；批次状态用 A/B 双区与单调版本号，启动选较新有效区，挂载失败不自动格式化 |
-| 固定缓冲缺少边界检查 | 内存管理与静态分配 | 跨任务缓冲、报文与队列全部静态分配，禁用动态申请；JSON 序列化统一经 `snprintf` 校验长度，关键容量用 `_Static_assert` 在编译期核验 |
+| 多周期任务重叠、采样缺口 | 处理机调度与抖动控制 | 以 `uapi_systick_get_ms` 为统一时基，1 s 时隙采样、3 s 测温；按 `Coldchain > Journal > Cloud > ColdWifi` 分层调度，事件驱动阻塞唤醒，DHT11 启动时先休眠 10 ms，再补足 18 ms 拉低时间 |
+| 日志只追加不轮转、静默丢数据 | 文件空间管理与回收 | 仅用保留区 `0x30`（32 KiB，8 个 4 KiB 块），其中 4 块做日志卷槽位；收到 `CC1-<SHA-256>` 后回收，写满上报 `storage_full` 并前端告警 |
+| 写入未同步、掉电损坏与写盘超时 | 缓冲落盘、擦写分离与原子更新 | 32 KiB 块缓存减少小块读取，日志任务在每次提交和回收后预擦除。临时卷经物理回读校验后原子替换旧卷，回收前重新读取 Flash；批次状态用 A/B 双区与单调版本号，挂载失败绝不自动格式化 |
+| 固定缓冲缺少边界检查 | 内存管理与静态分配 | 日志卷、MQTT 报文和 LittleFS 缓冲静态分配，采样和告警使用静态环形队列，采样入队后通过计数信号量唤醒日志任务；JSON 序列化统一经 `snprintf` 校验长度，关键容量用 `_Static_assert` 在编译期核验 |
 
 ### 故障模拟场景
 

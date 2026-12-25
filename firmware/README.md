@@ -22,8 +22,8 @@ python3 tests/firmware/provision_test.py
 测试内容包括：
 
 - **时序与状态机（`acquisition`）**：模拟 24 小时（86,400 秒）连续采集、30 s 完整周期含测温失败与告警跃迁、以及在 8 × 4 KiB LittleFS RAM 盘上的写入、写满通知与恢复校验。
-- **Flash 核验与掉电恢复（`flash_probe`）**：覆盖 5 分区错配拦截、只读挂载防写、4 批循环轮转、20 次写入途中模拟断电切割、A/B 双区批次切换与整卷墓碑回收。
-- **协议编解码（`wifi_frame`、`cloud_packet`、`verify.ts`）**：校验 `CCW1`/`CCI1`/`CCP1` 帧解析、NTP 校时、MQTT 封包与 `docs/api/schema.json` 契约一致性。
+- **Flash 核验与掉电恢复（`flash_probe`）**：覆盖 5 分区错配拦截、只读挂载防写、4 槽持久化轮转、20 次写入途中模拟断电切割、A/B 双区批次切换与整卷墓碑回收。
+- **协议编解码（`wifi_frame`、`cloud_packet`、`verify.ts`）**：校验 `CCW1`/`CCP1` 帧解析、NTP 校时、MQTT 封包与 `docs/api/schema.json` 契约一致性。
 
 > 首次配置 CMake 会从 GitHub 下载 LittleFS v2.11.3 并校验 SHA-256。如需离线使用本地源码，可先执行：
 > `cmake -S tests/firmware -B build/host -DFETCHCONTENT_SOURCE_DIR_LITTLEFS=/path/to/littlefs`
@@ -41,14 +41,7 @@ python3 tests/firmware/provision_test.py
 | `vp run probe:firmware` | 测试芯片 ROM 串口握手 | 是 |
 | `vp run flash:firmware` | 编译、校验分区保护范围并烧录应用镜像 | 是 |
 
-### 编译模式开关
-
-通过环境变量组合启用不同功能（`COLDCHAIN_INIT_BLANK`、`COLDCHAIN_LOG_BATCHES` 与 `COLDCHAIN_DURABLE` 互斥）：
-
-- **默认只读台架模式**：`vp run build:firmware`（仅采集与只读核验 Flash）
-- **空白分区首次初始化**：`COLDCHAIN_INIT_BLANK=1 vp run build:firmware`
-- **4 批诊断循环日志**：`COLDCHAIN_LOG_BATCHES=1 vp run build:firmware`
-- **完整持久化上云模式（推荐）**：`COLDCHAIN_MQTT=1 COLDCHAIN_DURABLE=1 vp run build:firmware`
+固件固定启用 Wi-Fi、MQTT 和持久化日志。运行 `vp run build:firmware` 构建。
 
 ### 烧录步骤与地址保护
 
@@ -70,37 +63,36 @@ python3 tests/firmware/provision_test.py
 
 ### 用户区 8 块空间分配与工作模式
 
-- **基准初始化（`COLDCHAIN_INIT_BLANK=1`）**：仅当 `0x30` 全为 `0xFF`（`blank`）且连续收齐 `seq 0..9` 后，才格式化并写入基准文件 `bench.ndjson`（附带 CRC32 扩展属性），随后只读重挂校验。复位重启应看到 `flash_probe=nonblank` 且 `storage=read rc=0` 与初始化时的 `bytes`/`crc` 一致。
-- **诊断循环日志（`COLDCHAIN_LOG_BATCHES=1`）**：每 10 s 由独立任务经双缓冲写入 1 个批次，最多保留最近 4 批（`batch1~4.ndjson`），先写 `bench-next.tmp` 校验后再原子重命名覆盖最旧批次。
-- **正式持久化与整卷确认（`COLDCHAIN_DURABLE=1`）**：
-  - 8 块中 2 块存元数据、1 块保留 `bench.ndjson`、4 块作为待确认槽位（`pending0~3`，覆盖约 120 s）、1 块作为原子写暂存（`seal.tmp`）。
-  - 每 10 s 原子更新一次快照，每 30 s 封存一卷并交由网络任务发送；重启前未满 30 s 的快照自动作为短卷补传。
+- 固件仅挂载已有 LittleFS 并校验 `bench.ndjson` 的行数与 CRC。空白或损坏的分区无法写日志，固件不会格式化。没有设备凭据时，Journal 等待配网，采样队列最多保留 60 条，队满后新样本会被丢弃。
+- **持久化与整卷确认**
+  - 8 块中 2 块存根目录元数据、1 块保留 `bench.ndjson`、4 块作为待确认槽位（`pending0~3`，覆盖约 120 s）、1 块作为 LittleFS 写时复制（CoW）空闲切换块。
+  - 8 块布局无法再容纳一对根目录块，故设置 `block_cycles = -1` 禁止根目录扩展。代价是根元数据块的磨损集中。已扩展的旧文件系统不会自动缩回，升级前需核对可用空间。
+  - **写入性能优化（目标为单次写入 ≤ 20 ms）**：
+    - **写穿透块高速缓存（Write-Through Buffer Cache）**：静态 32 KiB 镜像覆盖 `0x30` 全部 8 块，所有编程与擦除 100% 同步落盘真实 SPI NOR Flash，仅读路径命中 RAM 镜像以消除 LittleFS 16 B 读风暴；提交前绕过缓存直读临时卷并逐字节比对。回收前清空块镜像有效位和 LittleFS 读缓存，重新从物理 Flash 读卷。
+    - **擦写分离（`volume_maintain()`）**：在日志任务启动、提交或回收后调用 `lfs_fs_gc()`（根元数据超过 2048 B 时提前后台预压缩）与 `lfs_fs_traverse()` 预擦除未引用空闲块，完成后再处理下一条排队样本。维护耗时独立于写入耗时。
+    - **原子替换与静态缓冲**：写入 `seal.tmp`，校验成功后用 `lfs_rename` 原子替换 `pending{slot}`。重启时清理未提交的临时文件。LittleFS 读写缓冲、60 项采样队列及 8 项事件队列静态分配，采样使用计数信号量通知 Journal。
+    - **优先级分层与事件唤醒**：按 `Coldchain(16) > Journal(18) > Cloud(20) > ColdWifi(22)` 分层（均低于 Wi-Fi/lwIP 系统任务），`Journal` 阻塞等待队列唤醒，DHT11 启动时先休眠 10 ms，剩余拉低时间用微秒延时补足。
+  - 每 10 s 原子更新一次快照，每 30 s 封存一卷并交由网络任务发送，串口输出 `journal=checkpoint/sealed ... write_ms=... write_us=... erases=... progs=... reads=...` 遥测；重启前未满 30 s 的快照自动作为短卷补传。
   - 仅在收到云端匹配的 `CC1-<SHA-256>` 回执并逐字节比对磁盘卷一致后，经墓碑文件 `confirmed` 原子回收槽位；4 槽全满时暂停写盘并上报 `storage_full`，至少释放 2 槽或排空队列后再恢复 `STORE_OK`。
   - 运输批次状态（版本号、操作号、生效时间、批次名）交替保存在根目录 A/B 双区属性（编号 10/11），掉电后取校验通过且版本号更高的一区。
 
 ## Wi-Fi 与 IoTDA 配网
 
 1. 复制 `firmware/config/.env.example` 为 `firmware/config/.env` 并执行 `chmod 600 firmware/config/.env`，按 `KEY=VALUE` 格式填写热点和 IoTDA 参数（不加引号）。
-2. 关闭其他串口工具，根据需要运行临时或持久化配网：
+2. 关闭其他串口工具。以下命令在取得 DHCP 后将热点和云端凭据写入 NV，重启后自动联网。
 
 ```sh
-# 仅临时配网（凭据驻留内存，重启后失效）
-COLDCHAIN_MQTT=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
-
-# 持久化配网（取得 DHCP 后写入 NV 0x5cc2，支持独立供电自动重连与 NTP 校时）
-COLDCHAIN_MQTT=1 COLDCHAIN_PERSIST=1 WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
+WS63_PORT=/dev/cu.usbserial-3110 vp run wifi:firmware
 ```
 
-- 持久化模式下，设备上电预留 4 s 串口配网窗口；无人操作时自动读取 NV 凭据联网，依次尝试阿里云/腾讯云/国内公共 NTP 校时，按 UTC 小时派生 MQTT 密码并启用 TLS 证书时间与主机名校验。
+- 设备上电预留 4 s 串口配网窗口；无人操作时自动读取 NV 凭据联网，依次尝试阿里云/腾讯云/国内公共 NTP 校时，按 UTC 小时派生 MQTT 密码并启用 TLS 证书时间与主机名校验。
 - 已配网设备升级后，使用同版本脚本重新执行一次持久化配网。待脚本输出 `profile_saved` 后重启，核对串口出现 `profile=restored` 并成功联网。新凭据写入 NV 键 `0x5cc2`，重配过程保留 LittleFS 日志。
 - 串口传输本身未加密，且 NV 加密默认关闭，请仅在可信物理连接下操作，勿泄露 `.env` 文件或 Flash 转储。
 
 ## 串口日志与台架校验
 
-连接串口 `115200 8N1` 保存连续日志后，可用 `tests/firmware/bench.py` 自动核验时序和存储一致性：
+连接串口 `115200 8N1` 保存连续日志后，可用 `tests/firmware/bench.py` 自动核验采样时序：
 
 ```sh
 python3 tests/firmware/bench.py build/bench.log            # 核对连续 30 s 时隙序号与 3 s 测温网格
-python3 tests/firmware/bench.py build/bench.log --storage  # 核对首次初始化与复位后的 CRC 回读一致
-python3 tests/firmware/bench.py build/bench.log --rotate   # 核对 4 批循环轮转与单槽 CRC 递增
 ```
