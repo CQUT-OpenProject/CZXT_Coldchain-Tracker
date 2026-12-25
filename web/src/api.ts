@@ -130,6 +130,8 @@ export type Analysis = z.infer<typeof analysisSchema>
 
 export class ApiError extends Error {}
 
+const errorBodySchema = z.object({ error: z.object({ message: z.string() }) })
+
 // 通用 JSON 请求封装：合并调用方取消信号与 15 秒超时，并对响应执行严格 Schema 校验。
 async function request<T>(path: string, schema: z.ZodType<T>, signal: AbortSignal, body?: string) {
   const response = await fetch(api + path, {
@@ -143,11 +145,9 @@ async function request<T>(path: string, schema: z.ZodType<T>, signal: AbortSigna
       if (cause instanceof SyntaxError) return undefined
       throw cause
     })
-    const parsedError = z.object({ error: z.object({ message: z.string() }) }).safeParse(json)
+    const parsedError = errorBodySchema.safeParse(json)
     throw new ApiError(
-      parsedError.success
-        ? parsedError.data.error.message
-        : '服务请求失败 (' + response.status + ')'
+      parsedError.success ? parsedError.data.error.message : `服务请求失败 (${response.status})`
     )
   }
 
@@ -249,13 +249,7 @@ export async function readOverview(
   const current = await request('/latest?batchId=' + batchId, latestSchema, signal)
   // 已结束批次以结束时刻为窗口右边界，进行中批次以当前时刻为窗口右边界
   const windowEnd = selected.endedAtMs ?? Date.now()
-  const rangeQuery =
-    '?batchId=' +
-    batchId +
-    '&fromMs=' +
-    Math.max(0, windowEnd + 1 - minutes * 60000) +
-    '&toMs=' +
-    (windowEnd + 1)
+  const rangeQuery = `?batchId=${batchId}&fromMs=${Math.max(0, windowEnd + 1 - minutes * 60000)}&toMs=${windowEnd + 1}`
 
   const [summary, alerts] = await Promise.all([
     request('/analysis' + rangeQuery, analysisSchema, signal),

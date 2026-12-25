@@ -36,41 +36,50 @@ function formatTemperatureLabel(temperature: Temperature) {
   return temperature.status === 'failed' ? '读取失败' : '—'
 }
 
-function getEventPresentation(kind: EventRecord['detail']['kind']) {
-  switch (kind) {
-    case 'temperature_high':
-      return { name: '高温告警', color: 'red', tone: 'danger', icon: <ExclamationCircleOutlined /> }
-    case 'temperature_low':
-      return { name: '低温告警', color: 'blue', tone: 'info', icon: <InfoCircleOutlined /> }
-    case 'temperature_recovered':
-      return {
-        name: '温度恢复正常',
-        color: 'green',
-        tone: 'success',
-        icon: <CheckCircleOutlined />
-      }
-    case 'storage_full':
-      return { name: '设备存储已满', color: 'orange', tone: 'warning', icon: <DatabaseOutlined /> }
-    case 'storage_recovered':
-      return {
-        name: '设备存储已恢复',
-        color: 'green',
-        tone: 'success',
-        icon: <CheckCircleOutlined />
-      }
+const EVENT_META: Record<
+  EventRecord['detail']['kind'],
+  { name: string; color: string; tone: string; icon: React.ReactNode }
+> = {
+  temperature_high: {
+    name: '高温告警',
+    color: 'red',
+    tone: 'danger',
+    icon: <ExclamationCircleOutlined />
+  },
+  temperature_low: { name: '低温告警', color: 'blue', tone: 'info', icon: <InfoCircleOutlined /> },
+  temperature_recovered: {
+    name: '温度恢复正常',
+    color: 'green',
+    tone: 'success',
+    icon: <CheckCircleOutlined />
+  },
+  storage_full: {
+    name: '设备存储已满',
+    color: 'orange',
+    tone: 'warning',
+    icon: <DatabaseOutlined />
+  },
+  storage_recovered: {
+    name: '设备存储已恢复',
+    color: 'green',
+    tone: 'success',
+    icon: <CheckCircleOutlined />
   }
 }
 
-function getDoorText(door: 'open' | 'closed' | 'error') {
-  if (door === 'open') return '已打开'
-  if (door === 'closed') return '已关闭'
-  return '异常'
-}
+const DOOR_TEXT = { open: '已打开', closed: '已关闭', error: '异常' } as const
+const STORAGE_TAG = {
+  ok: { label: '正常', color: 'success' },
+  full: { label: '已满', color: 'warning' },
+  error: { label: '异常', color: 'error' }
+} as const
 
-function getStorageTag(storage: 'ok' | 'full' | 'error') {
-  if (storage === 'ok') return { label: '正常', color: 'success' as const }
-  if (storage === 'full') return { label: '已满', color: 'warning' as const }
-  return { label: '异常', color: 'error' as const }
+function PanelLoading({ label }: { label: string }) {
+  return (
+    <div className="panel-loading">
+      <Spin aria-label={label} />
+    </div>
+  )
 }
 
 export function AnalysisPanel({
@@ -149,17 +158,15 @@ export function AnalysisPanel({
         />
         <div className="sample-quality-pills tabular-nums" aria-label="测温统计摘要">
           <span className="quality-pill">有效读数 {stats.count}</span>
-          <span className={`quality-pill ${stats.failed > 0 ? 'is-danger' : ''}`}>
+          <span className={`quality-pill ${stats.failed > 0 ? 'tone-danger' : ''}`}>
             失败 {stats.failed}
           </span>
-          {gapCount > 0 && <span className="quality-pill is-warning">断点 {gapCount} 处</span>}
+          {gapCount > 0 && <span className="quality-pill tone-warning">断点 {gapCount} 处</span>}
         </div>
       </div>
 
       {loading ? (
-        <div className="panel-loading">
-          <Spin aria-label="正在加载温度数据" />
-        </div>
+        <PanelLoading label="正在加载温度数据" />
       ) : !stats.count ? (
         <Empty
           className="chart-empty"
@@ -178,13 +185,7 @@ export function AnalysisPanel({
           </div>
           {view === '趋势' ? (
             <>
-              <Suspense
-                fallback={
-                  <div className="panel-loading">
-                    <Spin aria-label="正在加载图表" />
-                  </div>
-                }
-              >
+              <Suspense fallback={<PanelLoading label="正在加载图表" />}>
                 <TemperatureChart
                   data={chartData}
                   startMs={windowEnd - minutes * 60000}
@@ -321,15 +322,13 @@ export function AlertsPanel({
       )}
 
       {loading && alerts.length === 0 ? (
-        <div className="panel-loading">
-          <Spin aria-label="正在加载告警" />
-        </div>
+        <PanelLoading label="正在加载告警" />
       ) : visibleAlerts.length ? (
         <Timeline
           className="event-timeline"
           items={visibleAlerts.map(({ record: event }) => {
             const detail = event.detail
-            const meta = getEventPresentation(detail.kind)
+            const meta = EVENT_META[detail.kind]
             const hasTempDetail = 'valueC' in detail
             return {
               color: meta.color,
@@ -411,11 +410,9 @@ export function SamplesPanel({
       }
     >
       {loading && samples.length === 0 ? (
-        <div className="panel-loading">
-          <Spin aria-label="正在加载采样记录" />
-        </div>
+        <PanelLoading label="正在加载采样记录" />
       ) : visibleSamples.length ? (
-        <div className="sample-table">
+        <div>
           <div className="sample-row sample-header" aria-hidden="true">
             <span>采样时间</span>
             <span>温度</span>
@@ -426,7 +423,7 @@ export function SamplesPanel({
           {visibleSamples.map(({ record: sample }, index) => {
             const previous = index > 0 ? visibleSamples[index - 1].record : null
             const bootChanged = previous != null && previous.bootId !== sample.bootId
-            const storageTag = getStorageTag(sample.storage)
+            const storageTag = STORAGE_TAG[sample.storage]
             const tempAria = sample.temperature.status === 'not_due' ? '未到测温周期' : undefined
             const outHigh =
               sample.temperature.status === 'valid' && sample.temperature.valueC > sample.highC
@@ -462,7 +459,7 @@ export function SamplesPanel({
                     {formatTemperatureLabel(sample.temperature)}
                   </span>
                   <span className={`sample-door ${sample.door === 'open' ? 'is-open' : ''}`}>
-                    {getDoorText(sample.door)}
+                    {DOOR_TEXT[sample.door]}
                   </span>
                   <span className="sample-storage">
                     <Tag variant="filled" color={storageTag.color}>

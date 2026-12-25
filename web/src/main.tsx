@@ -88,7 +88,7 @@ function BatchOptionRow({ batch }: { batch: Batch }) {
   return (
     <span className="batch-option-row">
       <span className="batch-option-id">{batch.batchId}</span>
-      <span className={`batch-option-state ${active ? 'is-active' : 'is-closed'}`}>
+      <span className={`batch-option-state ${active ? 'tone-success' : 'tone-neutral'}`}>
         {active && <span className="batch-option-dot" aria-hidden="true" />}
         {active ? '进行中' : '已结束'}
       </span>
@@ -119,6 +119,11 @@ function App() {
   const displayedBatch = selectedBatch || selected?.batchId
   const historical = selected?.status === 'closed'
   const batchById = new Map(batches.map((b) => [b.batchId, b]))
+
+  const renderBatchOption = (item: { value?: unknown; label?: React.ReactNode }) => {
+    const batch = batchById.get(String(item.value))
+    return batch ? <BatchOptionRow batch={batch} /> : item.label
+  }
 
   // 从当前批次真实采样记录中提取温控上下限，供图表合规带与采样表高亮共用
   const thresholdSource = latest?.latest.record ?? analysis.recent[0]?.record
@@ -176,14 +181,8 @@ function App() {
                   value: batch.batchId,
                   label: batch.batchId
                 }))}
-                optionRender={(option) => {
-                  const batch = batchById.get(String(option.value))
-                  return batch ? <BatchOptionRow batch={batch} /> : option.label
-                }}
-                labelRender={(item) => {
-                  const batch = batchById.get(String(item.value))
-                  return batch ? <BatchOptionRow batch={batch} /> : item.label
-                }}
+                optionRender={renderBatchOption}
+                labelRender={renderBatchOption}
               />
             </div>
 

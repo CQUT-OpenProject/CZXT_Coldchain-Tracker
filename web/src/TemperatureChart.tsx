@@ -20,19 +20,7 @@ import {
   YAxis
 } from 'recharts'
 import type { Analysis } from './api'
-
-const timeFormat = new Intl.DateTimeFormat('zh-CN', {
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23'
-})
-const shortTimeFormat = new Intl.DateTimeFormat('zh-CN', {
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23'
-})
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' })
+import { dateFormat, getTempZone, shortTimeFormat, timeFormat } from './formatTime'
 
 function TimeTick({
   x = 0,
@@ -81,14 +69,7 @@ function ChartTooltip({
   const raw = payload[0]?.value
   if (typeof raw !== 'number') return null
 
-  const zone =
-    lowC != null && highC != null
-      ? raw < lowC
-        ? { text: '低温超限', tone: 'info' }
-        : raw > highC
-          ? { text: '高温超限', tone: 'danger' }
-          : { text: '合规区间', tone: 'success' }
-      : null
+  const zone = lowC != null && highC != null ? getTempZone(raw, lowC, highC) : null
 
   return (
     <div className="chart-tooltip tabular-nums">
@@ -97,7 +78,7 @@ function ChartTooltip({
       </div>
       <div className="chart-tooltip-row">
         <strong>{raw.toFixed(1)} °C</strong>
-        {zone && <span className={`zone-chip tone-${zone.tone}`}>{zone.text}</span>}
+        {zone && <span className={`zone-chip tone-${zone.tone}`}>{zone.label}</span>}
       </div>
     </div>
   )
@@ -182,43 +163,30 @@ export default function TemperatureChart({
           <CartesianGrid vertical={false} stroke={gridColor} />
 
           {hasThreshold && (
-            <ReferenceArea
-              y1={lowC}
-              y2={highC}
-              fill={safeBandFill}
-              fillOpacity={1}
-              ifOverflow="extendDomain"
-            />
-          )}
-
-          {hasThreshold && (
-            <ReferenceLine
-              y={highC}
-              stroke={highLineColor}
-              strokeDasharray="4 4"
-              strokeWidth={1}
-              label={{
-                value: `${highC}°C`,
-                position: 'insideTopLeft',
-                fill: refLabelColor,
-                fontSize: 11
-              }}
-            />
-          )}
-
-          {hasThreshold && (
-            <ReferenceLine
-              y={lowC}
-              stroke={lowLineColor}
-              strokeDasharray="4 4"
-              strokeWidth={1}
-              label={{
-                value: `${lowC}°C`,
-                position: 'insideBottomLeft',
-                fill: refLabelColor,
-                fontSize: 11
-              }}
-            />
+            <>
+              <ReferenceArea
+                y1={lowC}
+                y2={highC}
+                fill={safeBandFill}
+                fillOpacity={1}
+                ifOverflow="extendDomain"
+              />
+              {(
+                [
+                  [highC, highLineColor, 'insideTopLeft'],
+                  [lowC, lowLineColor, 'insideBottomLeft']
+                ] as const
+              ).map(([y, stroke, position]) => (
+                <ReferenceLine
+                  key={position}
+                  y={y}
+                  stroke={stroke}
+                  strokeDasharray="4 4"
+                  strokeWidth={1}
+                  label={{ value: `${y}°C`, position, fill: refLabelColor, fontSize: 11 }}
+                />
+              ))}
+            </>
           )}
 
           <XAxis

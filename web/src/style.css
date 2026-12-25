@@ -28,8 +28,8 @@
   --warning-bg: #fff3e2;
   --danger: #d12820;
   --danger-bg: #fdeceb;
-  --neutral-icon: #58606d;
   --neutral-bg: #ececf1;
+  --page-gutter: clamp(16px, 4vw, 44px);
 
   /* 温区量规色带 */
   --gauge-low: #3894ff;
@@ -68,7 +68,6 @@
     --warning-bg: rgb(245 177 76 / 18%);
     --danger: #ff5147;
     --danger-bg: rgb(251 116 108 / 18%);
-    --neutral-icon: #a1a9b5;
     --neutral-bg: #2c2c2e;
 
     --gauge-low: #72adff;
@@ -113,6 +112,86 @@ button {
   background: var(--bg);
 }
 
+/* ==================== 共享语义色与布局原语 ==================== */
+
+.tone-info {
+  --tone-fg: var(--info);
+  --tone-bg: var(--info-bg);
+}
+
+.tone-success {
+  --tone-fg: var(--success);
+  --tone-bg: var(--success-bg);
+}
+
+.tone-warning {
+  --tone-fg: var(--warning);
+  --tone-bg: var(--warning-bg);
+}
+
+.tone-danger {
+  --tone-fg: var(--danger);
+  --tone-bg: var(--danger-bg);
+}
+
+.tone-neutral {
+  --tone-fg: var(--text-secondary);
+  --tone-bg: var(--neutral-bg);
+}
+
+.topbar-inner,
+.content-wrap {
+  width: min(1400px, 100%);
+  margin: 0 auto;
+}
+
+.telemetry-surface,
+.trip-strip,
+.panel-card {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.telemetry-surface,
+.trip-strip,
+.data-grid {
+  margin-bottom: 16px;
+}
+
+.batch-option-state,
+.sync-pill,
+.zone-chip,
+.session-info-btn,
+.online-pill,
+.quality-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+}
+
+.batch-option-state,
+.zone-chip,
+.metric-icon,
+.online-pill,
+.event-value-pill {
+  background: var(--tone-bg);
+  color: var(--tone-fg);
+}
+
+.batch-option-dot,
+.online-dot,
+.legend-dot,
+.band-name i {
+  border-radius: 50%;
+}
+
+.batch-option-dot,
+.online-dot {
+  background: currentColor;
+}
+
 /* ==================== 指挥顶栏 ==================== */
 
 .topbar {
@@ -120,8 +199,8 @@ button {
   top: 0;
   z-index: 20;
   height: auto;
-  padding: env(safe-area-inset-top) max(env(safe-area-inset-right), clamp(16px, 4vw, 44px)) 0
-    max(env(safe-area-inset-left), clamp(16px, 4vw, 44px));
+  padding: env(safe-area-inset-top) max(env(safe-area-inset-right), var(--page-gutter)) 0
+    max(env(safe-area-inset-left), var(--page-gutter));
   line-height: 1.4;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
@@ -130,9 +209,7 @@ button {
 
 .topbar-inner {
   display: flex;
-  width: min(1400px, 100%);
   min-height: 60px;
-  margin: 0 auto;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
@@ -201,31 +278,16 @@ button {
 }
 
 .batch-option-state {
-  display: inline-flex;
-  align-items: center;
   gap: 5px;
   flex-shrink: 0;
   padding: 1px 7px;
-  border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-}
-
-.batch-option-state.is-active {
-  background: var(--success-bg);
-  color: var(--success);
-}
-
-.batch-option-state.is-closed {
-  background: var(--neutral-bg);
-  color: var(--text-secondary);
 }
 
 .batch-option-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: currentColor;
 }
 
 .topbar-trailing {
@@ -236,12 +298,9 @@ button {
 }
 
 .sync-pill {
-  display: inline-flex;
-  align-items: center;
   gap: 7px;
   padding: 5px 11px;
   border: 1px solid var(--border);
-  border-radius: 999px;
   background: var(--surface-elevated);
   color: var(--text-secondary);
   font-size: 12px;
@@ -270,13 +329,8 @@ button {
 /* ==================== 主内容容器 ==================== */
 
 .page-content {
-  padding: 20px max(env(safe-area-inset-right), clamp(16px, 4vw, 44px))
-    max(env(safe-area-inset-bottom), 32px) max(env(safe-area-inset-left), clamp(16px, 4vw, 44px));
-}
-
-.content-wrap {
-  width: min(1400px, 100%);
-  margin: 0 auto;
+  padding: 20px max(env(safe-area-inset-right), var(--page-gutter))
+    max(env(safe-area-inset-bottom), 32px) max(env(safe-area-inset-left), var(--page-gutter));
 }
 
 .notice {
@@ -289,12 +343,7 @@ button {
 .telemetry-surface {
   display: grid;
   grid-template-columns: minmax(0, 10fr) minmax(0, 14fr);
-  margin-bottom: 16px;
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
 }
 
 .metric-label {
@@ -321,38 +370,10 @@ button {
 }
 
 .zone-chip {
-  display: inline-flex;
-  align-items: center;
   padding: 2px 9px;
-  border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.01em;
-}
-
-.zone-chip.tone-success {
-  background: var(--success-bg);
-  color: var(--success);
-}
-
-.zone-chip.tone-danger {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-.zone-chip.tone-info {
-  background: var(--info-bg);
-  color: var(--info);
-}
-
-.zone-chip.tone-warning {
-  background: var(--warning-bg);
-  color: var(--warning);
-}
-
-.zone-chip.tone-neutral {
-  background: var(--neutral-bg);
-  color: var(--text-secondary);
 }
 
 .hero-temp-reading {
@@ -403,7 +424,6 @@ button {
   display: block;
   height: 100%;
   border-radius: 3px;
-  opacity: 0.88;
 }
 
 .temp-gauge-seg:first-child {
@@ -414,9 +434,13 @@ button {
   border-radius: 3px 999px 999px 3px;
 }
 
+.temp-gauge-seg.seg-low,
+.temp-gauge-seg.seg-high {
+  opacity: 0.38;
+}
+
 .temp-gauge-seg.seg-low {
   background: var(--gauge-low);
-  opacity: 0.38;
 }
 
 .temp-gauge-seg.seg-safe {
@@ -426,7 +450,6 @@ button {
 
 .temp-gauge-seg.seg-high {
   background: var(--gauge-high);
-  opacity: 0.38;
 }
 
 .temp-gauge-thumb {
@@ -436,25 +459,10 @@ button {
   height: 16px;
   border: 2.5px solid var(--surface);
   border-radius: 50%;
+  background: var(--tone-fg);
   transform: translate(-50%, -50%);
   box-shadow: 0 1px 4px rgb(0 0 0 / 28%);
   transition: left 0.3s cubic-bezier(0.25, 1, 0.5, 1);
-}
-
-.temp-gauge-thumb.tone-success {
-  background: var(--success);
-}
-
-.temp-gauge-thumb.tone-danger {
-  background: var(--danger);
-}
-
-.temp-gauge-thumb.tone-info {
-  background: var(--info);
-}
-
-.temp-gauge-thumb.tone-neutral {
-  background: var(--text-secondary);
 }
 
 .temp-gauge-ticks {
@@ -497,12 +505,16 @@ button {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.telemetry-cell,
+.telemetry-cell-storage {
+  transition: background-color 0.2s ease;
+}
+
 .telemetry-cell {
   display: flex;
   flex-direction: column;
   min-width: 0;
   padding: 18px 20px 16px;
-  transition: background-color 0.2s ease;
 }
 
 .telemetry-cell-alarm {
@@ -512,7 +524,6 @@ button {
 .telemetry-cell-storage {
   padding: 15px 20px;
   border-top: 1px solid var(--divider);
-  transition: background-color 0.2s ease;
 }
 
 .is-tint-warm {
@@ -541,31 +552,6 @@ button {
   place-items: center;
   border-radius: 9px;
   font-size: 15px;
-}
-
-.metric-icon.info {
-  background: var(--info-bg);
-  color: var(--info);
-}
-
-.metric-icon.success {
-  background: var(--success-bg);
-  color: var(--success);
-}
-
-.metric-icon.warning {
-  background: var(--warning-bg);
-  color: var(--warning);
-}
-
-.metric-icon.danger {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-.metric-icon.neutral {
-  background: var(--neutral-bg);
-  color: var(--neutral-icon);
 }
 
 .metric-status {
@@ -629,13 +615,10 @@ button {
 }
 
 .session-info-btn {
-  display: inline-flex;
-  align-items: center;
   gap: 5px;
   flex-shrink: 0;
   padding: 6px 11px;
   border: 1px solid var(--border);
-  border-radius: 999px;
   background: var(--surface-muted);
   color: var(--text-secondary);
   cursor: pointer;
@@ -680,12 +663,7 @@ button {
 /* ==================== 实时运输批次控制台（Trip Strip） ==================== */
 
 .trip-strip {
-  margin-bottom: 16px;
   padding: 14px 18px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
   overflow-wrap: anywhere;
 }
 
@@ -706,31 +684,16 @@ button {
 }
 
 .online-pill {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
 
-.online-pill.is-online {
-  background: var(--success-bg);
-  color: var(--success);
-}
-
-.online-pill.is-offline {
-  background: var(--neutral-bg);
-  color: var(--text-secondary);
-}
-
 .online-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
-  background: currentColor;
 }
 
 .trip-active-info {
@@ -844,20 +807,12 @@ button {
 
 /* ==================== 主数据面板（分析画布 + 告警检查器） ==================== */
 
-.data-grid {
-  margin-bottom: 16px;
-}
-
 .data-grid > .ant-col {
   display: flex;
 }
 
 .panel-card {
   width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
 }
 
 .panel-card .ant-card-head {
@@ -890,13 +845,18 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-.chart-card {
+.chart-card,
+.event-card {
   min-height: 410px;
+}
+
+.chart-card .ant-card-body,
+.event-card .ant-card-body {
+  min-height: 320px;
 }
 
 .chart-card .ant-card-body {
   position: relative;
-  min-height: 320px;
 }
 
 .chart-empty {
@@ -927,24 +887,11 @@ button {
 }
 
 .quality-pill {
-  display: inline-flex;
-  align-items: center;
   padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--surface-muted);
-  color: var(--text-secondary);
+  background: var(--tone-bg, var(--surface-muted));
+  color: var(--tone-fg, var(--text-secondary));
   font-size: 12px;
   font-weight: 500;
-}
-
-.quality-pill.is-danger {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-.quality-pill.is-warning {
-  background: var(--warning-bg);
-  color: var(--warning);
 }
 
 .temp-summary {
@@ -1021,7 +968,6 @@ button {
 .legend-dot {
   width: 8px;
   height: 8px;
-  border-radius: 50%;
   background: var(--accent);
 }
 
@@ -1074,7 +1020,6 @@ button {
 .band-name i {
   width: 8px;
   height: 8px;
-  border-radius: 50%;
 }
 
 .band-name strong {
@@ -1124,12 +1069,10 @@ button {
 .event-card {
   display: flex;
   flex-direction: column;
-  min-height: 410px;
 }
 
 .event-card .ant-card-body {
   flex: 1;
-  min-height: 320px;
   padding-top: 16px;
 }
 
@@ -1180,23 +1123,8 @@ button {
 }
 
 .event-icon {
+  color: var(--tone-fg);
   font-size: 13px;
-}
-
-.event-icon.tone-danger {
-  color: var(--danger);
-}
-
-.event-icon.tone-info {
-  color: var(--info);
-}
-
-.event-icon.tone-success {
-  color: var(--success);
-}
-
-.event-icon.tone-warning {
-  color: var(--warning);
 }
 
 .event-value-pill {
@@ -1205,21 +1133,6 @@ button {
   font-size: 12px;
   font-weight: 650;
   white-space: nowrap;
-}
-
-.event-value-pill.tone-danger {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-.event-value-pill.tone-info {
-  background: var(--info-bg);
-  color: var(--info);
-}
-
-.event-value-pill.tone-success {
-  background: var(--success-bg);
-  color: var(--success);
 }
 
 .event-entry-meta {
@@ -1303,9 +1216,14 @@ button {
   font-weight: 500;
 }
 
+.sample-door.is-open,
+.sample-error,
+.sample-low {
+  font-weight: 600;
+}
+
 .sample-door.is-open {
   color: var(--warning);
-  font-weight: 600;
 }
 
 .sample-seq {
@@ -1320,12 +1238,10 @@ button {
 
 .sample-error {
   color: var(--danger);
-  font-weight: 600;
 }
 
 .sample-low {
   color: var(--info);
-  font-weight: 600;
 }
 
 .sample-row .ant-tag {
@@ -1358,7 +1274,8 @@ button {
     gap: 10px;
   }
 
-  .topbar-leading {
+  .topbar-leading,
+  .topbar-trailing {
     width: 100%;
     justify-content: space-between;
   }
@@ -1368,16 +1285,11 @@ button {
     width: auto;
     min-width: 0;
   }
-
-  .topbar-trailing {
-    width: 100%;
-    justify-content: space-between;
-  }
 }
 
 @media (max-width: 640px) {
-  .topbar {
-    padding-inline: max(env(safe-area-inset-left), 12px) max(env(safe-area-inset-right), 12px);
+  :root {
+    --page-gutter: 12px;
   }
 
   .topbar-inner {
@@ -1420,8 +1332,7 @@ button {
   }
 
   .page-content {
-    padding: 14px max(env(safe-area-inset-right), 12px) max(env(safe-area-inset-bottom), 22px)
-      max(env(safe-area-inset-left), 12px);
+    padding-block: 14px max(env(safe-area-inset-bottom), 22px);
   }
 
   .data-grid {
@@ -1477,8 +1388,14 @@ button {
     gap: 10px;
   }
 
-  .session-info-btn {
+  .session-info-btn,
+  .trip-strip-controls,
+  .trip-batch-input,
+  .trip-strip-actions {
     width: 100%;
+  }
+
+  .session-info-btn {
     justify-content: center;
   }
 
@@ -1486,21 +1403,9 @@ button {
     padding: 14px;
   }
 
-  .trip-strip-controls {
-    width: 100%;
-  }
-
-  .trip-batch-input {
-    width: 100%;
-    font-size: 16px;
-  }
-
+  .trip-batch-input,
   .trip-batch-input input {
     font-size: 16px;
-  }
-
-  .trip-strip-actions {
-    width: 100%;
   }
 
   .trip-strip-actions .ant-btn {
@@ -1572,7 +1477,6 @@ button {
     padding: 12px 6px;
     margin-inline: -6px;
     min-height: 60px;
-    font-size: 13px;
   }
 
   .sample-boot-divider {
@@ -1605,7 +1509,6 @@ button {
   .sample-seq {
     grid-area: seq;
     text-align: right;
-    font-size: 12px;
   }
 }
 

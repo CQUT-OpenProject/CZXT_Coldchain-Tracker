@@ -20,42 +20,26 @@ function getBatchValidationHint(name: string, currentBatchId: string | null | un
   return ''
 }
 
+const OPERATION_FEEDBACK: Record<
+  NonNullable<DeviceState['last']>['status'],
+  readonly [string, string, string]
+> = {
+  pending: ['等待设备确认切换至 ', '', '等待设备确认结束运输'],
+  uncertain: ['切换至 ', ' 状态待设备回报核实', '结束运输状态待设备回报核实'],
+  applied: ['设备已确认切换至 ', '', '设备已确认结束运输'],
+  expired: ['切换至 ', ' 超时未生效', '结束运输指令超时未生效']
+}
+
 function renderOperationFeedback(lastOp: NonNullable<DeviceState['last']>) {
-  const target = lastOp.batchId
-  switch (lastOp.status) {
-    case 'pending':
-      return target ? (
-        <>
-          等待设备确认切换至 <code className="inline-code">{target}</code>
-        </>
-      ) : (
-        '等待设备确认结束运输'
-      )
-    case 'uncertain':
-      return target ? (
-        <>
-          切换至 <code className="inline-code">{target}</code> 状态待设备回报核实
-        </>
-      ) : (
-        '结束运输状态待设备回报核实'
-      )
-    case 'applied':
-      return target ? (
-        <>
-          设备已确认切换至 <code className="inline-code">{target}</code>
-        </>
-      ) : (
-        '设备已确认结束运输'
-      )
-    case 'expired':
-      return target ? (
-        <>
-          切换至 <code className="inline-code">{target}</code> 超时未生效
-        </>
-      ) : (
-        '结束运输指令超时未生效'
-      )
-  }
+  const [prefix, suffix, fallback] = OPERATION_FEEDBACK[lastOp.status]
+  if (!lastOp.batchId) return fallback
+  return (
+    <>
+      {prefix}
+      <code className="inline-code">{lastOp.batchId}</code>
+      {suffix}
+    </>
+  )
 }
 
 export function BatchControl({ refresh }: { refresh: () => void }) {
@@ -161,7 +145,7 @@ export function BatchControl({ refresh }: { refresh: () => void }) {
     <section className="trip-strip" aria-label="批次管理">
       <div className="trip-strip-main">
         <div className="trip-strip-status">
-          <span className={`online-pill ${online ? 'is-online' : 'is-offline'}`}>
+          <span className={`online-pill ${online ? 'tone-success' : 'tone-neutral'}`}>
             <span className="online-dot" aria-hidden="true" />
             <span>{onlineLabel}</span>
           </span>

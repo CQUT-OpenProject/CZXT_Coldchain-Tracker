@@ -18,59 +18,45 @@ import {
 import { Alert, Popover } from 'antd'
 import type { ReactNode } from 'react'
 import type { EventRecord, LatestResponse, Received } from './api'
-import { formatTime } from './formatTime'
+import { formatClock, getTempZone } from './formatTime'
 
 type MetricMeta = { label: string; tone: string; icon: ReactNode }
 type StorageMeta = MetricMeta & { foot: string }
 
-function formatClock(ms: number | null) {
-  if (ms == null) return '时间未校准'
-  const date = new Date(ms)
-  const today = new Date()
-  const sameDay =
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate()
-  return sameDay
-    ? new Intl.DateTimeFormat('zh-CN', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hourCycle: 'h23'
-      }).format(date)
-    : formatTime(ms)
-}
-
 // 将比最新采样更晚到达的即时事件（同 bootId、同 batchId）优先叠加到卡片状态，避免等待下一个 30s 周期包。
-function resolveStorageState(
-  latestStorage: 'ok' | 'full' | 'error' | undefined,
-  eventKind: EventRecord['detail']['kind'] | undefined
-) {
-  if (eventKind === 'storage_full') return 'full' as const
-  if (eventKind === 'storage_recovered') return 'ok' as const
-  return latestStorage
+const STORAGE_OVERRIDES = { storage_full: 'full', storage_recovered: 'ok' } as const
+const ALARM_OVERRIDES = {
+  temperature_low: 'low',
+  temperature_high: 'high',
+  temperature_recovered: 'normal'
+} as const
+
+const ALARM_META: Record<string, MetricMeta> = {
+  normal: { label: '温度正常', tone: 'success', icon: <CheckCircleOutlined /> },
+  high: { label: '高温告警', tone: 'danger', icon: <ExclamationCircleOutlined /> },
+  low: { label: '低温告警', tone: 'info', icon: <InfoCircleOutlined /> },
+  default: { label: '待判定', tone: 'neutral', icon: <ClockCircleOutlined /> }
 }
 
-function resolveAlarmState(
-  latestAlarm: 'unknown' | 'normal' | 'low' | 'high' | undefined,
-  eventKind: EventRecord['detail']['kind'] | undefined
-) {
-  if (eventKind === 'temperature_low') return 'low' as const
-  if (eventKind === 'temperature_high') return 'high' as const
-  if (eventKind === 'temperature_recovered') return 'normal' as const
-  return latestAlarm
+const STORAGE_META: Record<string, Omit<StorageMeta, 'icon'>> = {
+  ok: { label: '运行正常', foot: '掉电保护已启用', tone: 'success' },
+  full: { label: '空间已满', foot: '等待云端确认释放', tone: 'warning' },
+  error: { label: '读取异常', foot: '请检查本地存储', tone: 'danger' },
+  default: { label: '—', foot: '暂无记录', tone: 'neutral' }
 }
 
-function getAlarmMeta(alarm: 'unknown' | 'normal' | 'low' | 'high' | undefined): MetricMeta {
-  switch (alarm) {
-    case 'normal':
-      return { label: '温度正常', tone: 'success', icon: <CheckCircleOutlined /> }
-    case 'high':
-      return { label: '高温告警', tone: 'danger', icon: <ExclamationCircleOutlined /> }
-    case 'low':
-      return { label: '低温告警', tone: 'info', icon: <InfoCircleOutlined /> }
-    default:
-      return { label: '待判定', tone: 'neutral', icon: <ClockCircleOutlined /> }
+const STORAGE_ALERTS = {
+  full: {
+    type: 'warning' as const,
+    icon: <WarningOutlined />,
+    title: '设备存储已满',
+    description: '历史记录已保留，等待云端确认后释放空间。恢复前可能无法写入新数据'
+  },
+  error: {
+    type: 'error' as const,
+    icon: <ExclamationCircleOutlined />,
+    title: '设备存储异常',
+    description: '无法读取本地日志，请检查设备状态'
   }
 }
 
@@ -78,44 +64,35 @@ function getDoorMeta(
   door: 'open' | 'closed' | 'error' | undefined,
   hasRecord: boolean
 ): MetricMeta {
-  if (door === 'open') {
-    return { label: '已打开', tone: 'warning', icon: <UnlockOutlined /> }
-  }
-  if (door === 'closed') {
-    return { label: '已关闭', tone: 'neutral', icon: <LockOutlined /> }
-  }
-  if (hasRecord) {
-    return { label: '传感器异常', tone: 'danger', icon: <ExclamationCircleOutlined /> }
-  }
+  if (door === 'open') return { label: '已打开', tone: 'warning', icon: <UnlockOutlined /> }
+  if (door === 'closed') return { label: '已关闭', tone: 'neutral', icon: <LockOutlined /> }
+  if (hasRecord) return { label: '传感器异常', tone: 'danger', icon: <ExclamationCircleOutlined /> }
   return { label: '—', tone: 'neutral', icon: <LockOutlined /> }
 }
 
-function getStorageMeta(storage: 'ok' | 'full' | 'error' | undefined): StorageMeta {
-  switch (storage) {
-    case 'ok':
-      return {
-        label: '运行正常',
-        foot: '掉电保护已启用',
-        tone: 'success',
-        icon: <DatabaseOutlined />
-      }
-    case 'full':
-      return {
-        label: '空间已满',
-        foot: '等待云端确认释放',
-        tone: 'warning',
-        icon: <DatabaseOutlined />
-      }
-    case 'error':
-      return {
-        label: '读取异常',
-        foot: '请检查本地存储',
-        tone: 'danger',
-        icon: <DatabaseOutlined />
-      }
-    default:
-      return { label: '—', foot: '暂无记录', tone: 'neutral', icon: <DatabaseOutlined /> }
-  }
+function StatusCell({
+  className = '',
+  heading,
+  meta,
+  foot
+}: {
+  className?: string
+  heading: string
+  meta: MetricMeta
+  foot: string
+}) {
+  return (
+    <div className={`telemetry-cell ${className}`}>
+      <div className="metric-heading">
+        <span>{heading}</span>
+        <span className={`metric-icon tone-${meta.tone}`} aria-hidden="true">
+          {meta.icon}
+        </span>
+      </div>
+      <div className="metric-status">{meta.label}</div>
+      <div className="metric-foot">{foot}</div>
+    </div>
+  )
 }
 
 // 线性温区标尺呈现当前值与合规温区上下限的关系。
@@ -152,8 +129,7 @@ function TemperatureGauge({
   const valuePct =
     valueC == null ? null : Math.min(98, Math.max(2, ((valueC - scaleMin) / total) * 100))
 
-  const zoneTone =
-    valueC == null ? 'neutral' : valueC < lowC ? 'info' : valueC > highC ? 'danger' : 'success'
+  const zoneTone = valueC == null ? 'neutral' : getTempZone(valueC, lowC, highC).tone
 
   const zoneText =
     valueC == null
@@ -226,51 +202,33 @@ export function DeviceMetrics({
     ev.detail.kind.startsWith('temperature_')
   )?.record.detail.kind
 
-  const storage = resolveStorageState(record?.storage, latestStorageEvent)
-  const alarm = resolveAlarmState(record?.alarm, latestTempEvent)
+  const storage =
+    (latestStorageEvent && latestStorageEvent in STORAGE_OVERRIDES
+      ? STORAGE_OVERRIDES[latestStorageEvent as keyof typeof STORAGE_OVERRIDES]
+      : undefined) ?? record?.storage
+  const alarm =
+    (latestTempEvent && latestTempEvent in ALARM_OVERRIDES
+      ? ALARM_OVERRIDES[latestTempEvent as keyof typeof ALARM_OVERRIDES]
+      : undefined) ?? record?.alarm
 
   const latestValid = record?.temperature.status === 'valid'
   // 最新时隙若处于未到测温周期（not_due）或失败（failed），展示同批次最近一次有效读数并在底部标明时间
   const displayedTemperature =
     record?.temperature.status === 'valid' ? record.temperature.valueC : latest?.lastValid?.valueC
 
-  const alarmMeta = getAlarmMeta(alarm)
+  const alarmMeta = ALARM_META[alarm ?? 'default'] ?? ALARM_META.default
   const doorMeta = getDoorMeta(record?.door, Boolean(record))
-  const storageMeta = getStorageMeta(storage)
+  const storageMeta = STORAGE_META[storage ?? 'default'] ?? STORAGE_META.default
+  const storageAlert = storage === 'full' || storage === 'error' ? STORAGE_ALERTS[storage] : null
 
   const tempZoneChip =
     displayedTemperature == null || !record
       ? { label: '待测温', tone: 'neutral' }
-      : displayedTemperature < record.lowC
-        ? { label: '低温超限', tone: 'info' }
-        : displayedTemperature > record.highC
-          ? { label: '高温超限', tone: 'danger' }
-          : { label: '合规区间', tone: 'success' }
+      : getTempZone(displayedTemperature, record.lowC, record.highC)
 
   return (
     <>
-      {storage === 'full' && (
-        <Alert
-          className="notice"
-          type="warning"
-          showIcon
-          aria-live="polite"
-          icon={<WarningOutlined />}
-          title="设备存储已满"
-          description="历史记录已保留，等待云端确认后释放空间。恢复前可能无法写入新数据"
-        />
-      )}
-      {storage === 'error' && (
-        <Alert
-          className="notice"
-          type="error"
-          showIcon
-          aria-live="polite"
-          icon={<ExclamationCircleOutlined />}
-          title="设备存储异常"
-          description="无法读取本地日志，请检查设备状态"
-        />
-      )}
+      {storageAlert && <Alert className="notice" showIcon aria-live="polite" {...storageAlert} />}
 
       <section className="telemetry-surface" aria-label="设备核心监控指标">
         <div className="telemetry-pane-temp">
@@ -307,33 +265,18 @@ export function DeviceMetrics({
 
         <div className="telemetry-pane-matrix">
           <div className="telemetry-matrix-top">
-            <div className="telemetry-cell telemetry-cell-alarm">
-              <div className="metric-heading">
-                <span>温控状态</span>
-                <span className={`metric-icon ${alarmMeta.tone}`} aria-hidden="true">
-                  {alarmMeta.icon}
-                </span>
-              </div>
-              <div className="metric-status">{alarmMeta.label}</div>
-              <div className="metric-foot">
-                {record ? `合规目标 ${record.lowC}–${record.highC} °C` : '暂无阈值'}
-              </div>
-            </div>
-
-            <div
-              className={`telemetry-cell telemetry-cell-door ${record?.door === 'open' ? 'is-tint-warm' : ''}`}
-            >
-              <div className="metric-heading">
-                <span>门状态</span>
-                <span className={`metric-icon ${doorMeta.tone}`} aria-hidden="true">
-                  {doorMeta.icon}
-                </span>
-              </div>
-              <div className="metric-status">{doorMeta.label}</div>
-              <div className="metric-foot">
-                {record ? `${formatClock(record.atMs)} 采样` : '暂无记录'}
-              </div>
-            </div>
+            <StatusCell
+              className="telemetry-cell-alarm"
+              heading="温控状态"
+              meta={alarmMeta}
+              foot={record ? `合规目标 ${record.lowC}–${record.highC} °C` : '暂无阈值'}
+            />
+            <StatusCell
+              className={record?.door === 'open' ? 'is-tint-warm' : ''}
+              heading="门状态"
+              meta={doorMeta}
+              foot={record ? `${formatClock(record.atMs)} 采样` : '暂无记录'}
+            />
           </div>
 
           <div
@@ -341,8 +284,8 @@ export function DeviceMetrics({
           >
             <div className="storage-card-inner">
               <div className="storage-card-main">
-                <span className={`metric-icon ${storageMeta.tone}`} aria-hidden="true">
-                  {storageMeta.icon}
+                <span className={`metric-icon tone-${storageMeta.tone}`} aria-hidden="true">
+                  <DatabaseOutlined />
                 </span>
                 <div className="storage-card-copy">
                   <div className="storage-card-title-row">
