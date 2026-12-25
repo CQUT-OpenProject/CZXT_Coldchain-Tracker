@@ -8,7 +8,7 @@ import android.net.http.SslError
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -61,64 +61,32 @@ class MainActivity : ComponentActivity() {
         // 校验构建期注入的页面地址必须为合法 HTTPS 源
         val configuredUrl = getString(R.string.web_url).trim()
         trustedOrigin = httpsOrigin(configuredUrl)
-        if (trustedOrigin != null) {
-            trustedUrl = configuredUrl
-        }
+        trustedUrl = configuredUrl.takeIf { trustedOrigin != null }
 
         enableEdgeToEdge()
-        root = FrameLayout(this)
-        root.setBackgroundColor(Color.WHITE)
-        applySystemBarInsets(root)
-
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
         }
-
         errorPanel = buildErrorPanel()
-
-        root.addView(
-            progressBar,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(3),
-                Gravity.TOP,
-            ),
-        )
-        root.addView(
-            errorPanel,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
+        root = FrameLayout(this).apply {
+            setBackgroundColor(Color.WHITE)
+            applySystemBarInsets(this)
+            addView(progressBar, FrameLayout.LayoutParams(MATCH_PARENT, dp(3), Gravity.TOP))
+            addView(errorPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
 
         setContentView(root)
         onBackPressedDispatcher.addCallback(this, backCallback)
         configureWebView()
 
-        val initialUrl = trustedUrl
-        if (initialUrl != null) {
-            loadTrustedPage(initialUrl)
-        } else {
-            showError(
-                title = "未配置受信任的页面地址",
-                detail = "请使用 -PwebUrl=https://... 重新构建应用。",
-            )
-        }
+        trustedUrl?.let(::loadTrustedPage)
+            ?: showError("未配置受信任的页面地址", "请使用 -PwebUrl=https://... 重新构建应用。")
     }
 
     // 构建居中错误提示面板（含一键重试按钮）
     private fun buildErrorPanel(): LinearLayout {
         val pad = dp(24)
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.WHITE)
-            setPadding(pad, pad, pad, pad)
-            visibility = View.GONE
-        }
-
         errorTitle = TextView(this).apply {
             textSize = 18f
             setTextColor(Color.rgb(23, 32, 42))
@@ -132,16 +100,16 @@ class MainActivity : ComponentActivity() {
         }
         retryButton = Button(this).apply {
             text = "重试"
-            setOnClickListener {
-                val url = trustedUrl ?: return@setOnClickListener
-                loadTrustedPage(url)
-            }
+            setOnClickListener { trustedUrl?.let(::loadTrustedPage) }
         }
-
-        panel.addView(errorTitle)
-        panel.addView(errorDetail)
-        panel.addView(retryButton)
-        return panel
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.WHITE)
+            setPadding(pad, pad, pad, pad)
+            visibility = View.GONE
+            listOf(errorTitle, errorDetail, retryButton).forEach(::addView)
+        }
     }
 
     // 创建并加固 WebView 实例（仅开启 React 看板所需的 JS 与 DOM Storage，禁用文件访问与混合内容）
@@ -183,28 +151,19 @@ class MainActivity : ComponentActivity() {
         }
 
         // 拦截所有非受信任同源的子资源请求，直接返回 403
-        override fun shouldInterceptRequest(
-            view: WebView,
-            request: WebResourceRequest,
-        ): WebResourceResponse? {
-            if (isTrustedUri(request.url)) return null
-            return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), null)
-        }
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+            if (isTrustedUri(request.url)) null
+            else WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), null)
 
         // 禁止主框架导航跳转到外部非同源地址
-        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-            val uri = request?.url ?: return true
-            return !isTrustedUri(uri)
-        }
+        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+            request?.url?.let { !isTrustedUri(it) } ?: true
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             val uri = url?.toUri()
             if (uri == null || !isTrustedUri(uri)) {
                 view?.stopLoading()
-                showError(
-                    title = "已阻止不受信任的地址",
-                    detail = "仅允许加载已配置的 HTTPS 页面。",
-                )
+                showError("已阻止不受信任的地址", "仅允许加载已配置的 HTTPS 页面。")
                 return
             }
             hideError()
@@ -217,52 +176,29 @@ class MainActivity : ComponentActivity() {
             backCallback.isEnabled = webView.canGoBack()
         }
 
-        override fun onReceivedError(
-            view: WebView?,
-            request: WebResourceRequest?,
-            error: WebResourceError?,
-        ) {
+        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
             if (request?.isForMainFrame != true) return
             val code = error?.errorCode ?: -1
             val desc = error?.description?.toString().orEmpty().ifBlank { "网络连接失败" }
-            showError(
-                title = "页面加载失败",
-                detail = "$desc (code=$code)",
-            )
+            showError("页面加载失败", "$desc (code=$code)")
         }
 
-        override fun onReceivedHttpError(
-            view: WebView?,
-            request: WebResourceRequest?,
-            errorResponse: WebResourceResponse?,
-        ) {
+        override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
             if (request?.isForMainFrame != true) return
             val status = errorResponse?.statusCode ?: 0
             val reason = errorResponse?.reasonPhrase.orEmpty().ifBlank { "服务返回异常状态" }
-            showError(
-                title = "服务暂不可用",
-                detail = "HTTP $status · $reason",
-            )
+            showError("服务暂不可用", "HTTP $status · $reason")
         }
 
         // 严禁忽略证书校验错误：强制调用 handler.cancel() 中止连接
-        override fun onReceivedSslError(
-            view: WebView?,
-            handler: SslErrorHandler?,
-            error: SslError?,
-        ) {
+        override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
             handler?.cancel()
-            val primary = error?.primaryError ?: -1
-            showError(
-                title = "HTTPS 证书校验失败",
-                detail = "已中止加载以保护连接安全 (ssl=$primary)",
-            )
+            showError("HTTPS 证书校验失败", "已中止加载以保护连接安全 (ssl=${error?.primaryError ?: -1})")
         }
     }
 
-    private fun isTrustedUri(uri: Uri): Boolean {
-        return trustedOrigin != null && httpsOrigin(uri.toString()) == trustedOrigin
-    }
+    private fun isTrustedUri(uri: Uri): Boolean =
+        trustedOrigin != null && httpsOrigin(uri.toString()) == trustedOrigin
 
     private fun loadTrustedPage(url: String) {
         hideError()

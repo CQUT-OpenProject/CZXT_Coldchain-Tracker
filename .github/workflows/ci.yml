@@ -35,24 +35,17 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$BASE" ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo android=true >> "$GITHUB_OUTPUT"
-            echo firmware=true >> "$GITHUB_OUTPUT"
+            printf 'android=true\nfirmware=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git diff --name-only --no-renames "$BASE" HEAD > "$RUNNER_TEMP/changes"
-          for platform in android firmware; do
-            pattern="^(docs/api/|$platform/|\.github/workflows/ci\.yml$)"
-            if [[ "$platform" == android ]]; then
-              pattern+="|^web/"
-            fi
-            if [[ "$platform" == firmware ]]; then
-              pattern+="|^(tests/firmware/|worker/src/)"
-              pattern+="|^(scripts/build-firmware\.py|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.node-version|\.gitattributes)$"
-            fi
-            if grep -Eq "$pattern" "$RUNNER_TEMP/changes"; then
-              echo "$platform=true" >> "$GITHUB_OUTPUT"
-            fi
-          done
+          common='^(docs/api/|\.github/workflows/ci\.yml$)'
+          if grep -Eq "$common|^(android|web)/" "$RUNNER_TEMP/changes"; then
+            echo android=true >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq "$common|^(firmware|tests/firmware|worker/src)/|^(scripts/build-firmware\.py|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.node-version|\.gitattributes)$" "$RUNNER_TEMP/changes"; then
+            echo firmware=true >> "$GITHUB_OUTPUT"
+          fi
       - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
         with:
           node-version-file: .node-version
