@@ -28,7 +28,10 @@
 #include "lfs.h"
 #include "sfc.h"
 #include "osal_debug.h"
+#include "hal_reboot.h"
 #include <string.h>
+
+#define COLDCHAIN_FAULT_POWER_CUT 1
 
 #define BLOCK_SIZE            4096u
 #define BLOCK_COUNT           (USER_SIZE / BLOCK_SIZE)
@@ -430,7 +433,15 @@ int volume_load(unsigned slot, Volume *out)
         return (int)bytes_read;
     }
     if (bytes_read != file_size || !decode_volume(wire_buf, (size_t)bytes_read, out)) {
+#if COLDCHAIN_FAULT_POWER_CUT
+        osal_printk("Coldchain: fault=power_cut_recovery slot=%u file_bytes=%lld action=remove\r\n",
+                    slot, (long long)file_size);
+        (void)lfs_remove(&journal_fs, volume_slot_names[slot]);
+        slot_occupied_mask &= (uint8_t)~(1u << slot);
+        return LFS_ERR_NOENT;
+#else
         return LFS_ERR_CORRUPT;
+#endif
     }
     return 0;
 }
@@ -532,6 +543,35 @@ static int verify_temp_volume(const uint8_t *expected, size_t expected_len)
     return mismatch ? LFS_ERR_CORRUPT : 0;
 }
 
+#if COLDCHAIN_FAULT_POWER_CUT
+// 故障注入：不写临时文件、不做原子重命名，直接覆盖目标槽位。
+// 只同步写入半卷后立即芯片复位，模拟写日志过程中的突发断电。
+static int fault_power_cut_write(unsigned slot, const Volume *data, size_t length)
+{
+    lfs_file_t file;
+    struct lfs_file_config file_cfg = {.buffer = lfs_file_buf};
+    int rc = lfs_file_opencfg(&journal_fs, &file, volume_slot_names[slot],
+                              LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC, &file_cfg);
+    if (rc != 0) {
+        return rc;
+    }
+    size_t partial = length / 2;
+    lfs_ssize_t written = lfs_file_write(&journal_fs, &file, wire_buf, partial);
+    if (written < 0) {
+        return (int)written;
+    }
+    rc = lfs_file_sync(&journal_fs, &file);
+    if (rc != 0) {
+        return rc;
+    }
+    osal_printk("Coldchain: fault=power_cut_write slot=%u samples=%u total_bytes=%u written_bytes=%u\r\n",
+                slot, (unsigned)data->count, (unsigned)length, (unsigned)written);
+    hal_reboot_chip();
+    for (;;) {
+    }
+}
+#endif
+
 /*
  * 原子写入日志卷（供 10s/20s 检查点快照与 30s 封卷共用）：
  *   步骤 1：依据内存态槽位缓存（异常时回退读盘）校验槽位占用与单调检查点扩展
@@ -579,6 +619,13 @@ static int write_volume_atomic(unsigned slot, Volume *data, bool seal)
         }
         diag_cache_mask &= (uint8_t)~slot_bit;
     }
+
+#if COLDCHAIN_FAULT_POWER_CUT
+    rc = fault_power_cut_write(slot, data, length);
+    if (rc != 0) {
+        return rc;
+    }
+#endif
 
     // 即使底层驱动误报成功，校验失败也只能污染临时文件。
     lfs_file_t file;
