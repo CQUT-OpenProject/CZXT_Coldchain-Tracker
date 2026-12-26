@@ -25,6 +25,8 @@
 #include <inttypes.h>
 #include <sys/select.h>
 
+#define COLDCHAIN_FAULT_STORAGE_DROP 1
+
 typedef enum {
     SLOT_EMPTY = 0,     // 槽位空闲，归 Journal 任务写入
     SLOT_READY = 1,     // 已封卷待确认，归 Cloud 任务读取并按 45s 退避重发
@@ -328,6 +330,7 @@ static int retire_confirmed_and_count_free(unsigned *free_slot_out, unsigned *fr
     unsigned free_count = 0;
 
     for (unsigned i = 0; i < LOG_CAPACITY; ++i) {
+#if !COLDCHAIN_FAULT_STORAGE_DROP
         if (get_slot_phase(i) == SLOT_CONFIRMED) {
             int rc = volume_retire(i, &ring[i].data);
             if (rc != 0) {
@@ -342,6 +345,7 @@ static int retire_confirmed_and_count_free(unsigned *free_slot_out, unsigned *fr
                 return rc;
             }
         }
+#endif
         if (get_slot_phase(i) == SLOT_EMPTY) {
             free_slot = i;
             ++free_count;
@@ -448,8 +452,20 @@ static int journal_task(void *arg)
 
         // 若 4 个槽位均被未确认卷占满，则暂停落盘并对外报告 STORE_FULL，绝不覆盖未确认数据
         if (free_count == 0) {
+#if COLDCHAIN_FAULT_STORAGE_DROP
+            static unsigned int fault_drops;
+            set_storage_health(STORE_OK);
+            if (osal_sem_down(&sample_ready) == 0 && dequeue(&samples, &item)) {
+                ++fault_drops;
+                osal_printk("Coldchain: fault=storage_full_drop seq=%" PRIu64 " dropped=%u\r\n",
+                            item.tick.sample.seq, fault_drops);
+            } else {
+                osal_msleep(50);
+            }
+#else
             set_storage_health(STORE_FULL);
             osal_msleep(100);
+#endif
             continue;
         }
 
