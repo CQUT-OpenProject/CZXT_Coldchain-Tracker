@@ -25,6 +25,15 @@
 #include "systick.h"
 #include "tracker.h"
 #include "flash_probe.h"
+
+#define COLDCHAIN_FAULT_BUSY_LOOP 1
+#define FAULT_BUSY_TRIGGER_MS 75000ULL
+
+#if COLDCHAIN_FAULT_BUSY_LOOP
+static osal_task *fault_acquisition_task;
+static bool fault_busy_loop_entered;
+#endif
+
 // 应用任务优先级分层（LiteOS 数值越小优先级越高，均低于 Wi-Fi/lwIP 系统任务）：
 // Coldchain(16) > Journal(18) > Cloud(20) > ColdWifi(22)
 #define COLDCHAIN_PRIO_ACQ  16u
@@ -135,6 +144,26 @@ static int acquisition_task(void *data)
             print_sample_line(s, now.uptime_ms - tracker.origin_ms, opto_level);
         }
 
+#if COLDCHAIN_FAULT_BUSY_LOOP
+        if (!fault_busy_loop_entered &&
+            now.uptime_ms - tracker.origin_ms >= FAULT_BUSY_TRIGGER_MS) {
+            fault_busy_loop_entered = true;
+            osal_printk("Coldchain: fault=busy_loop trigger_ms=%llu uptime_ms=%llu priority=%u\r\n",
+                        (unsigned long long)FAULT_BUSY_TRIGGER_MS,
+                        (unsigned long long)(now.uptime_ms - tracker.origin_ms),
+                        (unsigned int)OSAL_TASK_PRIORITY_HIGH);
+            if (fault_acquisition_task == NULL ||
+                osal_kthread_set_priority(fault_acquisition_task,
+                                          OSAL_TASK_PRIORITY_HIGH) != OSAL_SUCCESS) {
+                osal_printk("Coldchain: fault=busy_loop priority_set_error\r\n");
+            }
+            volatile unsigned int fault_spin = 0;
+            for (;;) {
+                ++fault_spin;
+            }
+        }
+#endif
+
         // 主动休眠 20ms 让出处理器时间片，保证网络、日志与协议栈任务均可及时调度
         osal_msleep(20);
     }
@@ -142,7 +171,7 @@ static int acquisition_task(void *data)
 
 int coldchain_wifi(void *arg);
 
-static bool spawn_task(osal_kthread_handler fn, const char *name, unsigned stack, unsigned prio)
+static osal_task *spawn_task(osal_kthread_handler fn, const char *name, unsigned stack, unsigned prio)
 {
     osal_kthread_lock();
     osal_task *t = osal_kthread_create(fn, NULL, name, stack);
@@ -150,7 +179,7 @@ static bool spawn_task(osal_kthread_handler fn, const char *name, unsigned stack
         osal_kthread_set_priority(t, prio);
     }
     osal_kthread_unlock();
-    return t != NULL;
+    return t;
 }
 
 static void coldchain_entry(void)
@@ -160,8 +189,13 @@ static void coldchain_entry(void)
     if (!spawn_task(coldchain_wifi, "ColdWifi", 8192, COLDCHAIN_PRIO_WIFI)) {
         osal_printk("Coldchain: wifi=task_error\r\n");
     }
-    if (!spawn_task(acquisition_task, "Coldchain", 12288, COLDCHAIN_PRIO_ACQ)) {
+    osal_task *acquisition = spawn_task(acquisition_task, "Coldchain", 12288, COLDCHAIN_PRIO_ACQ);
+    if (acquisition == NULL) {
         osal_printk("Coldchain: task creation failed\r\n");
+    } else {
+#if COLDCHAIN_FAULT_BUSY_LOOP
+        fault_acquisition_task = acquisition;
+#endif
     }
 }
 
