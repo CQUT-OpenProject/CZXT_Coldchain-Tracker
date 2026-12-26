@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static const Config config = {"test-01", "trip", "boot", "vol", 20, 80, 0, 30};
+static const Config config = {"test-01", "trip", "boot", "vol", 220, 260, 0, 30};
 
 static bool read_frame(void *ctx, uint8_t frame[5])
 {
@@ -66,7 +66,7 @@ static void inputs(void)
     tracker_opto(&t, 95, -1);
     assert(t.door == DOOR_ERROR);
 
-    int temp = 65;
+    int temp = 235;
     uint8_t frame[5];
     assert(read_frame(&temp, frame));
     frame[4]++;
@@ -123,7 +123,7 @@ static void run_cycle(lfs_t *fs)
     tracker_opto(&t, 0, 1);
     lfs_file_t file;
     assert(!lfs_file_open(fs, &file, "vol", LFS_O_WRONLY | LFS_O_CREAT | LFS_O_EXCL));
-    int values[] = {81, 90, -1, 80, 20, 19, 19, 20, 30, 50};
+    int values[] = {261, 270, -1, 260, 220, 219, 219, 220, 230, 250};
     unsigned reads = 0, events = 0;
     captured_count = 0;
     for (unsigned i = 0; i < 30; ++i) {

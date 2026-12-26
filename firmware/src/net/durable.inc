@@ -357,8 +357,8 @@ static int retire_confirmed_and_count_free(unsigned *free_slot_out, unsigned *fr
 static void init_new_volume(Volume *vol, const TaggedTick *item)
 {
     memcpy(vol->batch, item->batch, sizeof(vol->batch));
-    vol->low10 = 20;
-    vol->high10 = 80;
+    vol->low10 = 220;
+    vol->high10 = 260;
     memcpy(vol->device, login.device, sizeof(vol->device));
     memcpy(vol->boot, login.boot, sizeof(vol->boot));
     format_volume_id(vol->volume, item->tick.sample.seq);

@@ -43,8 +43,8 @@ static const Config sensor_config = {
     .batch = "offline",
     .boot = "local",
     .volume = "bench",
-    .low10 = 20,      // 医药冷链温度下限：2.0 ℃
-    .high10 = 80,     // 医药冷链温度上限：8.0 ℃
+    .low10 = 220,     // 答辩演示正常温度下限：22.0 ℃
+    .high10 = 260,    // 答辩演示正常温度上限：26.0 ℃
     .open_level = OPTO_OPEN_LEVEL,
     .debounce_ms = 30 // 门磁光耦软件去抖时间：30 ms
 };

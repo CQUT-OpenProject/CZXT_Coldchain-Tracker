@@ -176,8 +176,8 @@ static int prepare_durable_publish(bool initialized, uint16_t packet_id, size_t 
             .batch = tagged.batch,
             .boot = login.boot,
             .volume = volume,
-            .low10 = 20,
-            .high10 = 80
+            .low10 = 220,
+            .high10 = 260
         };
         *length_out = mqtt_publish_packet(packet, sizeof(packet), &cfg, packet_id,
                                           NULL, 0, &tagged.event);
