@@ -25,6 +25,11 @@
 #include "systick.h"
 #include "tracker.h"
 #include "flash_probe.h"
+#include <stdio.h>
+#include <string.h>
+
+#define COLDCHAIN_FAULT_BUFFER_OVERFLOW 1
+
 // 应用任务优先级分层（LiteOS 数值越小优先级越高，均低于 Wi-Fi/lwIP 系统任务）：
 // Coldchain(16) > Journal(18) > Cloud(20) > ColdWifi(22)
 #define COLDCHAIN_PRIO_ACQ  16u
@@ -50,6 +55,63 @@ static const Config sensor_config = {
 };
 
 /* ========================== 采集主任务（Coldchain） ========================== */
+
+#if COLDCHAIN_FAULT_BUFFER_OVERFLOW
+#define FAULT_CONCAT_CAPACITY 128u
+#define FAULT_GUARD_WORD 0xA5A55A5Au
+
+typedef struct {
+    char text[FAULT_CONCAT_CAPACITY];
+    uint32_t guard[8];
+} FaultConcatBuffer;
+
+static FaultConcatBuffer fault_concat;
+static unsigned int fault_channels;
+static bool fault_overflow_reported;
+
+static void fault_concat_append_valid(int temp10, uint64_t elapsed_ms)
+{
+    if (fault_overflow_reported) {
+        return;
+    }
+    if (fault_channels == 0) {
+        strcpy(fault_concat.text, "T=[");
+        for (unsigned int i = 0; i < 8; ++i) {
+            fault_concat.guard[i] = FAULT_GUARD_WORD;
+        }
+    }
+
+    char entry[40];
+    unsigned int channel = fault_channels + 1;
+    int entry_len = snprintf(entry, sizeof(entry), "C%u=%d.%d;",
+                             channel, temp10 / 10, temp10 % 10);
+    if (entry_len <= 0 || (size_t)entry_len >= sizeof(entry)) {
+        return;
+    }
+
+    // 故障注入：固定目标缓冲未检查剩余空间，故意直接拼接。
+    strcat(fault_concat.text, entry);
+    fault_channels = channel;
+
+    bool guard_ok = true;
+    for (unsigned int i = 0; i < 8; ++i) {
+        if (fault_concat.guard[i] != FAULT_GUARD_WORD) {
+            guard_ok = false;
+            break;
+        }
+    }
+    osal_printk("Coldchain: fault=buffer_channel ch=%u elapsed_ms=%llu add_len=%d capacity=%u guard=%s\r\n",
+                channel, (unsigned long long)elapsed_ms, entry_len,
+                (unsigned int)FAULT_CONCAT_CAPACITY, guard_ok ? "ok" : "corrupt");
+    if (!guard_ok) {
+        fault_overflow_reported = true;
+        osal_printk("Coldchain: fault=buffer_overflow channels=%u elapsed_ms=%llu capacity=%u guard0=0x%08x\r\n",
+                    channel, (unsigned long long)elapsed_ms,
+                    (unsigned int)FAULT_CONCAT_CAPACITY,
+                    (unsigned int)fault_concat.guard[0]);
+    }
+}
+#endif
 
 static void print_sample_line(const Sample *s, uint64_t elapsed_ms, int opto_level)
 {
@@ -133,6 +195,11 @@ static int acquisition_task(void *data)
                 ++read_attempts_in_period;
             }
             print_sample_line(s, now.uptime_ms - tracker.origin_ms, opto_level);
+#if COLDCHAIN_FAULT_BUFFER_OVERFLOW
+            if (s->reading == TEMP_VALID) {
+                fault_concat_append_valid(s->temp10, now.uptime_ms - tracker.origin_ms);
+            }
+#endif
         }
 
         // 主动休眠 20ms 让出处理器时间片，保证网络、日志与协议栈任务均可及时调度
