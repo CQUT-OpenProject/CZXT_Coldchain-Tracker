@@ -20,3 +20,22 @@ worker/worker-configuration.d.ts
 build/
 local.properties
 android/gradle.properties
+
+# Local drafts / personal reports (never commit PII)
+.local/
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.bcf
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
+*.lof
+*.lot
+*.xdv
