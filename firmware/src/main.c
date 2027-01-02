@@ -25,6 +25,7 @@
 #include "systick.h"
 #include "tracker.h"
 #include "flash_probe.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -58,16 +59,30 @@ static const Config sensor_config = {
 
 #if COLDCHAIN_FAULT_BUFFER_OVERFLOW
 #define FAULT_CONCAT_CAPACITY 128u
-#define FAULT_GUARD_WORD 0xA5A55A5Au
+#define FAULT_GUARD_WORD      0xA5A55A5Au
 
+// 故障注入结构体：text[128] 紧邻业务温控阈值副本（low10 / high10）与尾部保护哨兵。
+// 单路 DHT11 硬件按每 3s 有效采样轮次递增模拟多温区通道拼接（C1, C2, ...）；
+// 与正式版 records.c / cloud_packet.c 中 snprintf 剩余容量校验 + _Static_assert 形成一一对应。
 typedef struct {
     char text[FAULT_CONCAT_CAPACITY];
-    uint32_t guard[8];
+    int32_t low10;
+    int32_t high10;
+    uint32_t guard[6];
 } FaultConcatBuffer;
+
+_Static_assert(offsetof(FaultConcatBuffer, low10) == FAULT_CONCAT_CAPACITY,
+               "low10 应紧邻固定拼接缓冲区末尾以观测越界数据错乱");
 
 static FaultConcatBuffer fault_concat;
 static unsigned int fault_channels;
 static bool fault_overflow_reported;
+
+static void format_temp_tenths(char dst[16], int tenths)
+{
+    unsigned int mag = (tenths < 0) ? (0u - (unsigned int)tenths) : (unsigned int)tenths;
+    snprintf(dst, 16, "%s%u.%u", (tenths < 0) ? "-" : "", mag / 10u, mag % 10u);
+}
 
 static void fault_concat_append_valid(int temp10, uint64_t elapsed_ms)
 {
@@ -76,38 +91,50 @@ static void fault_concat_append_valid(int temp10, uint64_t elapsed_ms)
     }
     if (fault_channels == 0) {
         strcpy(fault_concat.text, "T=[");
-        for (unsigned int i = 0; i < 8; ++i) {
+        fault_concat.low10 = sensor_config.low10;
+        fault_concat.high10 = sensor_config.high10;
+        for (unsigned int i = 0; i < 6u; ++i) {
             fault_concat.guard[i] = FAULT_GUARD_WORD;
         }
     }
 
+    char value_str[16];
+    format_temp_tenths(value_str, temp10);
+
     char entry[40];
-    unsigned int channel = fault_channels + 1;
-    int entry_len = snprintf(entry, sizeof(entry), "C%u=%d.%d;",
-                             channel, temp10 / 10, temp10 % 10);
+    unsigned int channel = fault_channels + 1u;
+    int entry_len = snprintf(entry, sizeof(entry), "C%u=%s;", channel, value_str);
     if (entry_len <= 0 || (size_t)entry_len >= sizeof(entry)) {
         return;
     }
 
-    // 故障注入：固定目标缓冲未检查剩余空间，故意直接拼接。
+    // 故障注入：固定目标缓冲未检查剩余空间，故意直接 strcat 拼接导致越界写穿相邻字段。
     strcat(fault_concat.text, entry);
     fault_channels = channel;
 
     bool guard_ok = true;
-    for (unsigned int i = 0; i < 8; ++i) {
+    for (unsigned int i = 0; i < 6u; ++i) {
         if (fault_concat.guard[i] != FAULT_GUARD_WORD) {
             guard_ok = false;
             break;
         }
     }
-    osal_printk("Coldchain: fault=buffer_channel ch=%u elapsed_ms=%llu add_len=%d capacity=%u guard=%s\r\n",
-                channel, (unsigned long long)elapsed_ms, entry_len,
-                (unsigned int)FAULT_CONCAT_CAPACITY, guard_ok ? "ok" : "corrupt");
-    if (!guard_ok) {
+    bool meta_ok = (fault_concat.low10 == sensor_config.low10) &&
+                   (fault_concat.high10 == sensor_config.high10);
+    bool intact = meta_ok && guard_ok;
+    size_t used = strlen(fault_concat.text) + 1u;
+
+    osal_printk("Coldchain: fault=buffer_channel ch=%u elapsed_ms=%u add_len=%d used=%u capacity=%u state=%s\r\n",
+                channel, (unsigned int)elapsed_ms, entry_len,
+                (unsigned int)used, (unsigned int)FAULT_CONCAT_CAPACITY,
+                intact ? "ok" : "corrupt");
+    if (!intact) {
         fault_overflow_reported = true;
-        osal_printk("Coldchain: fault=buffer_overflow channels=%u elapsed_ms=%llu capacity=%u guard0=0x%08x\r\n",
-                    channel, (unsigned long long)elapsed_ms,
+        osal_printk("Coldchain: fault=buffer_overflow channels=%u elapsed_ms=%u capacity=%u low10=%d(expect=%d) high10=%d(expect=%d) guard0=0x%08x\r\n",
+                    channel, (unsigned int)elapsed_ms,
                     (unsigned int)FAULT_CONCAT_CAPACITY,
+                    (int)fault_concat.low10, sensor_config.low10,
+                    (int)fault_concat.high10, sensor_config.high10,
                     (unsigned int)fault_concat.guard[0]);
     }
 }
