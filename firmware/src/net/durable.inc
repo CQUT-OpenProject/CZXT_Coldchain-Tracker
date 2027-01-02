@@ -454,11 +454,12 @@ static int journal_task(void *arg)
         if (free_count == 0) {
 #if COLDCHAIN_FAULT_STORAGE_DROP
             static unsigned int fault_drops;
+            // 故障注入：忽略槽位耗尽（LFS_ERR_NOSPC），继续上报 STORE_OK 并静默丢弃后续采样。
             set_storage_health(STORE_OK);
             if (osal_sem_down(&sample_ready) == 0 && dequeue(&samples, &item)) {
                 ++fault_drops;
-                osal_printk("Coldchain: fault=storage_full_drop seq=%" PRIu64 " dropped=%u\r\n",
-                            item.tick.sample.seq, fault_drops);
+                osal_printk("Coldchain: fault=storage_full_drop rc=%d seq=%u dropped=%u\r\n",
+                            LFS_ERR_NOSPC, (unsigned)item.tick.sample.seq, fault_drops);
             } else {
                 osal_msleep(50);
             }
