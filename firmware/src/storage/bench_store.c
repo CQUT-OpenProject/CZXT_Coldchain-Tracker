@@ -28,10 +28,14 @@
 #include "lfs.h"
 #include "sfc.h"
 #include "osal_debug.h"
-#include "hal_reboot.h"
 #include <string.h>
 
 #define COLDCHAIN_FAULT_POWER_CUT 1
+
+#if COLDCHAIN_FAULT_POWER_CUT
+#include "hal_reboot.h"
+#include "systick.h"
+#endif
 
 #define BLOCK_SIZE            4096u
 #define BLOCK_COUNT           (USER_SIZE / BLOCK_SIZE)
@@ -434,8 +438,8 @@ int volume_load(unsigned slot, Volume *out)
     }
     if (bytes_read != file_size || !decode_volume(wire_buf, (size_t)bytes_read, out)) {
 #if COLDCHAIN_FAULT_POWER_CUT
-        osal_printk("Coldchain: fault=power_cut_recovery slot=%u file_bytes=%lld action=remove\r\n",
-                    slot, (long long)file_size);
+        osal_printk("Coldchain: fault=power_cut_recovery slot=%u file_bytes=%d action=remove\r\n",
+                    slot, (int)file_size);
         (void)lfs_remove(&journal_fs, volume_slot_names[slot]);
         slot_occupied_mask &= (uint8_t)~(1u << slot);
         return LFS_ERR_NOENT;
@@ -544,8 +548,8 @@ static int verify_temp_volume(const uint8_t *expected, size_t expected_len)
 }
 
 #if COLDCHAIN_FAULT_POWER_CUT
-// 故障注入：不写临时文件、不做原子重命名，直接覆盖目标槽位。
-// 只同步写入半卷后立即芯片复位，模拟写日志过程中的突发断电。
+// 故障注入：不写临时文件、不做原子重命名，直接截断覆写已有目标槽位。
+// 只同步写入半卷，等待 UART 排空后再触发芯片复位，模拟写日志中途突发断电。
 static int fault_power_cut_write(unsigned slot, const Volume *data, size_t length)
 {
     lfs_file_t file;
@@ -558,14 +562,18 @@ static int fault_power_cut_write(unsigned slot, const Volume *data, size_t lengt
     size_t partial = length / 2;
     lfs_ssize_t written = lfs_file_write(&journal_fs, &file, wire_buf, partial);
     if (written < 0) {
+        (void)lfs_file_close(&journal_fs, &file);
         return (int)written;
     }
     rc = lfs_file_sync(&journal_fs, &file);
     if (rc != 0) {
+        (void)lfs_file_close(&journal_fs, &file);
         return rc;
     }
-    osal_printk("Coldchain: fault=power_cut_write slot=%u samples=%u total_bytes=%u written_bytes=%u\r\n",
-                slot, (unsigned)data->count, (unsigned)length, (unsigned)written);
+    osal_printk("Coldchain: fault=power_cut_write slot=%u prev_samples=%u samples=%u total_bytes=%u written_bytes=%u\r\n",
+                slot, active_checkpoint_meta.count, (unsigned)data->count,
+                (unsigned)length, (unsigned)written);
+    uapi_systick_delay_ms(30);
     hal_reboot_chip();
     for (;;) {
     }
@@ -621,9 +629,13 @@ static int write_volume_atomic(unsigned slot, Volume *data, bool seal)
     }
 
 #if COLDCHAIN_FAULT_POWER_CUT
-    rc = fault_power_cut_write(slot, data, length);
-    if (rc != 0) {
-        return rc;
+    // 第 10s 检查点先正常原子落盘，第 20s 增量覆写同一槽位时注入非原子就地半写 + 芯片复位，
+    // 同时复现文件截断与“先前已提交的 10s 快照被连带毁坏”的现象。
+    if (!seal && active_checkpoint_slot == (int)slot) {
+        rc = fault_power_cut_write(slot, data, length);
+        if (rc != 0) {
+            goto fail;
+        }
     }
 #endif
 
