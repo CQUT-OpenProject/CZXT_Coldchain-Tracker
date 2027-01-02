@@ -28,15 +28,15 @@ flowchart LR
 
 ## 目录结构
 
-| 目录 | 说明 |
-| --- | --- |
-| [`firmware/`](firmware/) | H3863 固件、GPIO 驱动、LittleFS 存储卷、Docker 交叉编译与烧录工具 |
-| [`iotda/`](iotda/) | 华为云 IoTDA 规则配置、上下行鉴权与链路诊断说明 |
-| [`worker/`](worker/) | Cloudflare Workers（Hono）API、IoTDA 回调验签、D1 表结构与整卷确认 |
-| [`web/`](web/) | React + Ant Design 监控看板（与 Android WebView 共用） |
-| [`android/`](android/) | Kotlin WebView 壳工程（仅加载受信任的 HTTPS 同源页面） |
-| [`docs/api/`](docs/api/) | v1 接口说明、`schema.json`、`examples.json` 与整卷确认协议 |
-| [`tests/`](tests/) | API 契约、Worker/D1 事务、前端状态及固件主机端单元测试 |
+| 目录                     | 说明                                                               |
+| ------------------------ | ------------------------------------------------------------------ |
+| [`firmware/`](firmware/) | H3863 固件、GPIO 驱动、LittleFS 存储卷、Docker 交叉编译与烧录工具  |
+| [`iotda/`](iotda/)       | 华为云 IoTDA 规则配置、上下行鉴权与链路诊断说明                    |
+| [`worker/`](worker/)     | Cloudflare Workers（Hono）API、IoTDA 回调验签、D1 表结构与整卷确认 |
+| [`web/`](web/)           | React + Ant Design 监控看板（与 Android WebView 共用）             |
+| [`android/`](android/)   | Kotlin WebView 壳工程（仅加载受信任的 HTTPS 同源页面）             |
+| [`docs/api/`](docs/api/) | v1 接口说明、`schema.json`、`examples.json` 与整卷确认协议         |
+| [`tests/`](tests/)       | API 契约、Worker/D1 事务、前端状态及固件主机端单元测试             |
 
 ## 本地开发与验证
 
@@ -87,12 +87,12 @@ cd android && ./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
 
 ### 操作系统工程问题与实现
 
-| 工程问题 | 对应知识点 | 本项目实现 |
-| --- | --- | --- |
-| 多周期任务重叠、采样缺口 | 处理机调度与抖动控制 | 以 `uapi_systick_get_ms` 为统一时基，1 s 时隙采样、3 s 测温；按 `Coldchain > Journal > Cloud > ColdWifi` 分层调度，事件驱动阻塞唤醒，DHT11 启动时先休眠 10 ms，再补足 18 ms 拉低时间 |
-| 日志只追加不轮转、静默丢数据 | 文件空间管理与回收 | 仅用保留区 `0x30`（32 KiB，8 个 4 KiB 块），其中 4 块做日志卷槽位；收到 `CC1-<SHA-256>` 后回收，写满上报 `storage_full` 并前端告警 |
-| 写入未同步、掉电损坏与写盘超时 | 缓冲落盘、擦写分离与原子更新 | 32 KiB 块缓存减少小块读取，日志任务在每次提交和回收后预擦除。临时卷经物理回读校验后原子替换旧卷，回收前重新读取 Flash；批次状态用 A/B 双区与单调版本号，挂载失败绝不自动格式化 |
-| 固定缓冲缺少边界检查 | 内存管理与静态分配 | 日志卷、MQTT 报文和 LittleFS 缓冲静态分配，采样和告警使用静态环形队列，采样入队后通过计数信号量唤醒日志任务；JSON 序列化统一经 `snprintf` 校验长度，关键容量用 `_Static_assert` 在编译期核验 |
+| 工程问题                       | 对应知识点                   | 本项目实现                                                                                                                                                                                   |
+| ------------------------------ | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 多周期任务重叠、采样缺口       | 处理机调度与抖动控制         | 以 `uapi_systick_get_ms` 为统一时基，1 s 时隙采样、3 s 测温；按 `Coldchain > Journal > Cloud > ColdWifi` 分层调度，事件驱动阻塞唤醒，DHT11 启动时先休眠 10 ms，再补足 18 ms 拉低时间         |
+| 日志只追加不轮转、静默丢数据   | 文件空间管理与回收           | 仅用保留区 `0x30`（32 KiB，8 个 4 KiB 块），其中 4 块做日志卷槽位；收到 `CC1-<SHA-256>` 后回收，写满上报 `storage_full` 并前端告警                                                           |
+| 写入未同步、掉电损坏与写盘超时 | 缓冲落盘、擦写分离与原子更新 | 32 KiB 块缓存减少小块读取，日志任务在每次提交和回收后预擦除。临时卷经物理回读校验后原子替换旧卷，回收前重新读取 Flash；批次状态用 A/B 双区与单调版本号，挂载失败绝不自动格式化               |
+| 固定缓冲缺少边界检查           | 内存管理与静态分配           | 日志卷、MQTT 报文和 LittleFS 缓冲静态分配，采样和告警使用静态环形队列，采样入队后通过计数信号量唤醒日志任务；JSON 序列化统一经 `snprintf` 校验长度，关键容量用 `_Static_assert` 在编译期核验 |
 
 ### 故障模拟场景
 
