@@ -1,0 +1,63 @@
+% !TEX program = xelatex
+% 编译方式（推荐 Tectonic）：
+%   tectonic template.tex
+%
+% 类选项说明：
+%   hints  （默认）保留“填写说明”页、灰色楷体填写提示、示例卡片与图片占位框
+%   clean  提交模式，自动隐藏“填写说明”页、填写提示与填写示例（也兼容 draft/final）
+%   school （默认）按 macOS / Windows 常见字体自动回退
+%   strict 严格使用毕业设计规范字体名（Songti SC / Heiti SC / STFangsong / KaiTi / Times New Roman）
+%   fandol 使用 Fandol / TeX Gyre 开源字体（适合无系统字体的 Linux 环境）
+\documentclass[hints]{cqutoscourse}
+
+% 封面元数据（公开模板中保留占位符，请复制到 .local/report/ 后填入真实信息）
+\university{重庆理工大学}
+\coursename{操作系统课程设计}
+\reportkind{报告}
+\reporttitle{题目名称}
+\college{计算机科学与工程学院}
+\major{物联网工程}
+\memberone{学号\quad 姓名}
+\membertwo{ }
+\memberthree{ }
+% 如需 4--5 名组员，取消下方注释：
+% \memberfour{ }
+% \memberfive{ }
+\advisor{物联网工程专业教师}
+\reportdate{2026.12.17\textasciitilde 2027.1.6}
+
+\begin{document}
+
+% 1. 封面（无页码）
+\makecover
+
+% 2. 说明与成绩评定表（无页码）
+\input{frontmatter/scoring}
+
+% 3. 前置页（大写罗马数字页码：Ⅰ、Ⅱ……）
+\frontmatterstart
+\input{frontmatter/instructions} % 仅 draft 模式显示
+\tableofcontents
+
+% 4. 正文（阿拉伯数字从 1 连续编排，每章另起一页）
+\mainmatterstart
+\input{chapters/ch01-overview}
+\input{chapters/ch02-reproduction}
+\input{chapters/ch03-rootcause}
+\input{chapters/ch04-optimization}
+\input{chapters/ch05-evaluation}
+\input{chapters/ch06-conclusion}
+
+% 5. 参考文献（GB/T 7714-2015）
+% 模板阶段输出 references.bib 中的全部示例文献；正式撰写时请删除下方 \nocite{*}
+\nocite{*}
+\printreferences{references}
+
+% 6. 附录（附录1--附录4）
+\cqutappendix
+\input{chapters/appA-evidence}
+\input{chapters/appB-code}
+\input{chapters/appC-logs}
+\input{chapters/appD-contribution}
+
+\end{document}

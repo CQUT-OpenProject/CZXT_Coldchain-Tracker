@@ -1,0 +1,103 @@
+\chapter{根因分析与理论依据}
+\chapterhint{【本章填写说明】本章回答“问题出在操作系统哪一层、为什么、依据什么理论”，对应评分维度“故障复现与根因分析”（25\%）与“理论与方案对应”（25\%）。每项优化任务都须给出根因与理论依据；根因判断须指向具体代码或测量数据，不能只写“可能是调度问题”。}
+
+\section{问题分层定位}
+
+将第 2 章观察到的故障现象按处理机调度、进程同步、内存管理、文件管理、设备管理与中断五类进行分层定位，定位结果见表~\ref{tab:layer-map}。
+
+\begin{table}[htbp]
+  \centering
+  \caption{故障现象与操作系统层次对应表}
+  \label{tab:layer-map}
+  \begin{datatblr}{
+    width = \textwidth,
+    colspec = {Q[c,m,0.9cm] X[1.2,l,m] X[0.9,c,m] X[1.4,l,m] X[1.0,l,m]},
+    rows = {ht=0.85cm}
+  }
+    编号 & 故障/问题现象 & 所属层次 & 判断依据（代码位置或数据） & 对应任务书知识点 \\
+    P1 & & & & \\
+    P2 & & & & \\
+    P3 & & & & \\
+    P4 & & & & \\
+    P5 & & & & \\
+    P6 & & & & \\
+  \end{datatblr}
+\end{table}
+
+\fillhint{【填写说明】“所属层次”从处理机调度、进程同步、内存管理、文件管理、设备管理与中断中选择；“判断依据”须写出文件/函数/行号或测量数据（如“任务 A 优先级 10 高于保护任务 20，日志显示保护任务等待 1.2~s”）；一个现象涉及多层时可分行列出，但须指出主因层。}
+
+\section{根因分析汇总}
+
+\begin{table}[htbp]
+  \centering
+  \caption{根因分析表}
+  \label{tab:root-cause}
+  \begin{datatblr}{
+    width = \textwidth,
+    colspec = {Q[c,m,0.85cm] X[0.95,l,m] X[1.05,l,m] X[1.1,l,m] X[1.1,l,m] X[0.95,l,m]},
+    rows = {ht=0.85cm}
+  }
+    编号 & 问题现象 & 直接原因 & 根本原因 & 理论依据（原理/教材章节） & 代码/数据证据 \\
+    P1 & & & & & \\
+    P2 & & & & & \\
+    P3 & & & & & \\
+    P4 & & & & & \\
+    P5 & & & & & \\
+    P6 & & & & & \\
+  \end{datatblr}
+\end{table}
+
+\fillhint{【填写说明】“直接原因”描述触发链上的直接动作（如“中断内做浮点解析，执行时间 1.8~ms”）；“根本原因”落到操作系统机制（如“中断上下文与任务上下文未分离，高优先级任务被中断处理阻塞”）；“理论依据”写明原理与教材章节\cite{tang2014os,silberschatz2010os}。示例：现象“告警时延 8.4~s” $\rightarrow$ 直接原因“告警任务与上报任务同优先级，上报任务长时间占用 CPU” $\rightarrow$ 根本原因“未按事件紧迫度设置优先级，抢占式调度下低优先级告警被推迟” $\rightarrow$ 理论依据“优先级调度与抢占、就绪队列”。}
+
+\section{典型问题根因分析}
+
+\subsection{问题 P1：<名称>}
+
+\begin{cqutitems}[start=1,label=（\arabic*）]
+  \item 现象与证据：\blankline[4em]（填写：对应故障 F\_\_，引用表 2-\_\_ 与图 2.\_\_，给出关键数据）
+  \item 直接原因：\blankline[4em]
+  \item 根本原因：\blankline[4em]（结合任务状态、就绪队列、锁持有、堆碎片、文件缓冲、中断上下文等机制展开）
+  \item 代码证据：\blankline[4em]（文件/函数/行号/commit ID；必要时粘贴关键代码片段，格式见附录 2）
+  \item 理论解释：\blankline[4em]（引用教材原理，说明该现象为何必然发生）
+  \item 影响与后果：\blankline[4em]（对业务指标的影响，如时延、丢失、崩溃）
+\end{cqutitems}
+
+\subsection{问题 P2：<名称>}
+
+\begin{cqutitems}[start=1,label=（\arabic*）]
+  \item 现象与证据：\blankline[4em]
+  \item 直接原因：\blankline[4em]
+  \item 根本原因：\blankline[4em]
+  \item 代码证据：\blankline[4em]
+  \item 理论解释：\blankline[4em]
+  \item 影响与后果：\blankline[4em]
+\end{cqutitems}
+
+\fillhint{【填写说明】按 3.3.1 的格式对 P3～P\_\_ 逐项展开，至少覆盖任务书全部优化任务；每个问题均须有代码证据或测量数据，不得只写现象描述。}
+
+\section{理论依据与优化方案映射}
+
+\begin{table}[htbp]
+  \centering
+  \caption{理论知识点与优化方案对应表}
+  \label{tab:theory-map}
+  \begin{datatblr}{
+    width = \textwidth,
+    colspec = {Q[c,m,0.85cm] X[1.1,l,m] X[0.95,l,m] Q[c,m,0.95cm] X[1.2,l,m] X[0.9,l,m] X[0.9,l,m]},
+    rows = {ht=0.85cm}
+  }
+    编号 & 操作系统理论知识点 & 教材章节/来源 & 对应问题 & 优化方案要点（对应优化项） & 适用条件 & 代价/风险 \\
+    P1 & & & & & & \\
+    P2 & & & & & & \\
+    P3 & & & & & & \\
+    P4 & & & & & & \\
+    P5 & & & & & & \\
+    P6 & & & & & & \\
+  \end{datatblr}
+\end{table}
+
+\fillhint{【填写说明】每项优化都须能对应到课本理论，并说明适用条件与代价（如优先级继承增加调度开销、双缓冲增加内存占用、批量落盘存在掉电丢失窗口、关中断临界区影响中断响应等）。示例：优先级反转 $\rightarrow$ 优先级继承/关中断临界区；适用条件为共享资源访问时间短；代价为继承链维护与中断延迟增大。}
+
+\section{本章小结}
+
+本章将\blankline[1.5em]项故障定位到\blankline[3em]层，根因分别为\blankline[3em]；对应的理论依据与方案映射见表~\ref{tab:theory-map}。下一章据此给出优化方案与实现。

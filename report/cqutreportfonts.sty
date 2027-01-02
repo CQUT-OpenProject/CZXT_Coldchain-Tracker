@@ -1,0 +1,289 @@
+%% Copyright 2026 CQUT-OpenProject
+%%
+%% This work may be distributed and/or modified under the
+%% conditions of the LaTeX Project Public License, version 1.3c.
+%%
+%% Adapted from CQUT-OpenProject/LaTeX-Template/通用课程报告/cqutreportfonts.sty
+%% with KaiTi and monospace fallbacks for course design report templates.
+%%
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{cqutreportfonts}[2027/01/02 v1.1 CQUT thesis-aligned typography]
+
+\RequirePackage{fontspec}
+\RequirePackage{xeCJK}
+\RequirePackage{setspace}
+
+\newif\ifcqut@fandol
+\cqut@fandolfalse
+\newif\ifcqut@nobody
+\cqut@nobodyfalse
+\newif\ifcqut@familiesdefined
+\cqut@familiesdefinedfalse
+\newif\ifcqut@strict
+\cqut@strictfalse
+
+\DeclareOption{fandol}{\cqut@fandoltrue}
+\DeclareOption{nobody}{\cqut@nobodytrue}
+\DeclareOption{strict}{\cqut@stricttrue}
+\DeclareOption{school}{\cqut@fandolfalse}
+\ProcessOptions\relax
+
+\newcommand{\SongtiName}{Songti SC}
+\newcommand{\HeitiName}{Heiti SC}
+\newcommand{\FangsongName}{STFangsong}
+\newcommand{\KaitiName}{Kaiti SC}
+
+\newcommand{\cqut@pickSongti}{%
+  \IfFontExistsTF{Songti SC}{%
+    \renewcommand{\SongtiName}{Songti SC}%
+  }{%
+    \IfFontExistsTF{SimSun}{%
+      \renewcommand{\SongtiName}{SimSun}%
+    }{%
+      \IfFontExistsTF{STSong}{%
+        \renewcommand{\SongtiName}{STSong}%
+      }{%
+        \IfFontExistsTF{Noto Serif CJK SC}{%
+          \renewcommand{\SongtiName}{Noto Serif CJK SC}%
+        }{%
+          \renewcommand{\SongtiName}{FandolSong}%
+        }%
+      }%
+    }%
+  }%
+}
+
+\newcommand{\cqut@pickHeiti}{%
+  \IfFontExistsTF{Heiti SC}{%
+    \renewcommand{\HeitiName}{Heiti SC}%
+  }{%
+    \IfFontExistsTF{SimHei}{%
+      \renewcommand{\HeitiName}{SimHei}%
+    }{%
+      \IfFontExistsTF{STHeiti}{%
+        \renewcommand{\HeitiName}{STHeiti}%
+      }{%
+        \IfFontExistsTF{Noto Sans CJK SC}{%
+          \renewcommand{\HeitiName}{Noto Sans CJK SC}%
+        }{%
+          \renewcommand{\HeitiName}{FandolHei}%
+        }%
+      }%
+    }%
+  }%
+}
+
+\newcommand{\cqut@pickFangsong}{%
+  \IfFontExistsTF{STFangsong}{%
+    \renewcommand{\FangsongName}{STFangsong}%
+  }{%
+    \IfFontExistsTF{FangSong}{%
+      \renewcommand{\FangsongName}{FangSong}%
+    }{%
+      \renewcommand{\FangsongName}{\SongtiName}%
+    }%
+  }%
+}
+
+\newcommand{\cqut@pickKaiti}{%
+  \IfFontExistsTF{Kaiti SC}{%
+    \renewcommand{\KaitiName}{Kaiti SC}%
+  }{%
+    \IfFontExistsTF{KaiTi}{%
+      \renewcommand{\KaitiName}{KaiTi}%
+    }{%
+      \IfFontExistsTF{STKaiti}{%
+        \renewcommand{\KaitiName}{STKaiti}%
+      }{%
+        \IfFontExistsTF{FandolKai}{%
+          \renewcommand{\KaitiName}{FandolKai}%
+        }{%
+          \renewcommand{\KaitiName}{\SongtiName}%
+        }%
+      }%
+    }%
+  }%
+}
+
+\newcommand{\cqut@setCJKBoldMain}[1]{%
+  \IfFontExistsTF{Songti SC Bold}{%
+    \setCJKmainfont[BoldFont={Songti SC Bold}]{#1}%
+  }{%
+    \setCJKmainfont[AutoFakeBold=2.2]{#1}%
+  }%
+}
+
+\newcommand{\cqut@setCJKBoldSans}[1]{%
+  \IfFontExistsTF{Heiti SC}{%
+    \setCJKsansfont[BoldFont={Heiti SC}]{#1}%
+  }{%
+    \setCJKsansfont[AutoFakeBold=2.2]{#1}%
+  }%
+}
+
+\newcommand{\cqut@setCJKFamilies}{%
+  \IfFontExistsTF{Songti SC Bold}{%
+    \setCJKfamilyfont{zhsong}[BoldFont={Songti SC Bold}]{\SongtiName}%
+  }{%
+    \setCJKfamilyfont{zhsong}[AutoFakeBold=2.2]{\SongtiName}%
+  }%
+  \IfFontExistsTF{Heiti SC}{%
+    \setCJKfamilyfont{zhhei}[BoldFont={Heiti SC}]{\HeitiName}%
+  }{%
+    \setCJKfamilyfont{zhhei}[AutoFakeBold=2.2]{\HeitiName}%
+  }%
+  \setCJKfamilyfont{zhkai}{\KaitiName}%
+  \setCJKfamilyfont{zhfs}{\FangsongName}%
+  \providecommand{\songti}{\CJKfamily{zhsong}}%
+  \providecommand{\heiti}{\CJKfamily{zhhei}}%
+  \providecommand{\kaishu}{\CJKfamily{zhkai}}%
+  \providecommand{\fangsong}{\CJKfamily{zhfs}}%
+}
+
+\newcommand{\cqut@defineNamedFamilies}{%
+  \ifcqut@familiesdefined\else
+    \global\cqut@familiesdefinedtrue
+    \ifcqut@strict
+      \newCJKfontfamily\cqutsongti[BoldFont={Songti SC Bold}]{Songti SC}%
+      \newCJKfontfamily\cqutheiti[BoldFont={Heiti SC}]{Heiti SC}%
+      \newCJKfontfamily\cqutfangsong{STFangsong}%
+      \newCJKfontfamily\cqutkaiti{KaiTi}%
+    \else
+      \IfFontExistsTF{Songti SC Bold}{%
+        \newCJKfontfamily\cqutsongti[BoldFont={Songti SC Bold}]{\SongtiName}%
+      }{%
+        \newCJKfontfamily\cqutsongti[AutoFakeBold=2.2]{\SongtiName}%
+      }%
+      \IfFontExistsTF{Heiti SC}{%
+        \newCJKfontfamily\cqutheiti[BoldFont={Heiti SC}]{\HeitiName}%
+      }{%
+        \newCJKfontfamily\cqutheiti[AutoFakeBold=2.2]{\HeitiName}%
+      }%
+      \newCJKfontfamily\cqutfangsong{\FangsongName}%
+      \newCJKfontfamily\cqutkaiti{\KaitiName}%
+    \fi
+  \fi
+}
+
+\newcommand{\cqut@applyStrictThesisFonts}{%
+  \renewcommand{\SongtiName}{Songti SC}%
+  \renewcommand{\HeitiName}{Heiti SC}%
+  \renewcommand{\FangsongName}{STFangsong}%
+  \renewcommand{\KaitiName}{KaiTi}%
+  \setmainfont{Times New Roman}%
+  \setCJKmainfont[BoldFont={Songti SC Bold}]{Songti SC}%
+  \setCJKsansfont[BoldFont={Heiti SC}]{Heiti SC}%
+  \setCJKmonofont{Songti SC}%
+  \setCJKfamilyfont{zhsong}[BoldFont={Songti SC Bold}]{Songti SC}%
+  \setCJKfamilyfont{zhhei}[BoldFont={Heiti SC}]{Heiti SC}%
+  \setCJKfamilyfont{zhkai}{KaiTi}%
+  \setCJKfamilyfont{zhfs}{STFangsong}%
+  \providecommand{\songti}{\CJKfamily{zhsong}}%
+  \providecommand{\heiti}{\CJKfamily{zhhei}}%
+  \providecommand{\kaishu}{\CJKfamily{zhkai}}%
+  \providecommand{\fangsong}{\CJKfamily{zhfs}}%
+  \cqutSetLatinMonofont
+  \cqut@defineNamedFamilies
+}
+
+\newcommand{\cqutSetLatinMonofont}{%
+  \IfFontExistsTF{Menlo}{%
+    \setmonofont{Menlo}[Scale=MatchLowercase]%
+  }{%
+    \IfFontExistsTF{Monaco}{%
+      \setmonofont{Monaco}[Scale=MatchLowercase]%
+    }{%
+      \IfFontExistsTF{Consolas}{%
+        \setmonofont{Consolas}[Scale=MatchLowercase]%
+      }{%
+        \IfFontExistsTF{Fira Code}{%
+          \setmonofont{Fira Code}[Scale=MatchLowercase]%
+        }{%
+          \setmonofont{Latin Modern Mono}[Scale=MatchLowercase]%
+        }%
+      }%
+    }%
+  }%
+}
+
+\newcommand{\cqutApplyThesisFonts}{%
+  \ifcqut@strict
+    \cqut@applyStrictThesisFonts
+  \else\ifcqut@fandol
+    \setmainfont{TeX Gyre Termes}%
+    \setsansfont{TeX Gyre Heros}%
+    \setCJKmainfont{FandolSong}%
+    \setCJKsansfont{FandolHei}%
+    \setCJKmonofont{FandolFang}%
+    \setCJKfamilyfont{zhsong}{FandolSong}%
+    \setCJKfamilyfont{zhhei}{FandolHei}%
+    \setCJKfamilyfont{zhkai}{FandolKai}%
+    \setCJKfamilyfont{zhfs}{FandolFang}%
+    \renewcommand{\SongtiName}{FandolSong}%
+    \renewcommand{\HeitiName}{FandolHei}%
+    \renewcommand{\FangsongName}{FandolFang}%
+    \renewcommand{\KaitiName}{FandolKai}%
+    \cqutSetLatinMonofont
+    \cqut@defineNamedFamilies
+    \providecommand{\songti}{\CJKfamily{zhsong}}%
+    \providecommand{\heiti}{\CJKfamily{zhhei}}%
+    \providecommand{\kaishu}{\CJKfamily{zhkai}}%
+    \providecommand{\fangsong}{\CJKfamily{zhfs}}%
+  \else
+    \cqut@pickSongti
+    \cqut@pickHeiti
+    \cqut@pickFangsong
+    \cqut@pickKaiti
+    \IfFontExistsTF{Times New Roman}{%
+      \setmainfont{Times New Roman}%
+    }{%
+      \setmainfont{TeX Gyre Termes}%
+    }%
+    \cqut@setCJKBoldMain{\SongtiName}%
+    \cqut@setCJKBoldSans{\HeitiName}%
+    \setCJKmonofont{\SongtiName}%
+    \cqut@setCJKFamilies
+    \cqutSetLatinMonofont
+    \cqut@defineNamedFamilies
+  \fi\fi
+  \XeTeXlinebreaklocale "zh"
+  \XeTeXlinebreakskip = 0pt plus 1pt
+}
+
+\let\cqutApplySchoolFonts\cqutApplyThesisFonts
+
+\newcommand{\cqutBeginReportBody}{%
+  \@ifundefined{zihao}{%
+    \fontsize{12pt}{18pt}\selectfont
+    \setstretch{1.5}%
+  }{%
+    \zihao{-4}%
+    \setstretch{1.5}%
+  }%
+  \setlength{\parindent}{2em}%
+  \setlength{\parskip}{0pt}%
+}
+
+\newcommand{\cqutCodeFontSize}{\fontsize{9pt}{13pt}\selectfont}
+\newcommand{\cqutHeitiFamily}{\cqutheiti}
+
+\RequirePackage{graphicx}
+
+\newcommand{\cqutCoverLogoHorizontal}[1][11.2cm]{%
+  \IfFileExists{assets/cqut-logo-horizontal.png}{%
+    \includegraphics[width=#1]{assets/cqut-logo-horizontal.png}%
+  }{%
+    \PackageWarning{cqutreportfonts}{Missing assets/cqut-logo-horizontal.png}%
+  }%
+}
+
+\newcommand{\cqut@urlFont}{%
+  \cqutsongti\fontsize{10.5pt}{12.6pt}\selectfont
+}
+\AtBeginDocument{%
+  \@ifpackageloaded{hyperref}{%
+    \renewcommand{\UrlFont}{\cqut@urlFont}%
+  }{}%
+}
+
+\endinput

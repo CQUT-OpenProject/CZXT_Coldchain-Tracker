@@ -1,0 +1,57 @@
+\appendixchapter{个人贡献说明}
+
+每位组员单独一页，按“组员 1～组员 5”顺序填写（组员人数少于 5 人的删除多余页面）。内容须真实、具体，能对应代码位置与 Git 提交记录；组长与组员均须填写。AI 工具使用记录每人至少一个真实案例，写明提问内容、返回结果存在的问题、本人修改与验证；未使用 AI 工具的须明确注明“本人在本次课程设计中未使用 AI 工具”。原理判断相关段落须由本人撰写。
+
+\begin{table}[htbp]
+  \centering
+  \caption{小组分工总览}
+  \label{tab:team-overview}
+  \begin{datatblr}{
+    width = \textwidth,
+    colspec = {Q[c,m,1.45cm] Q[c,m,1.65cm] Q[c,m,1.5cm] X[1.35,l,m] X[1.15,l,m] Q[c,m,1.45cm]},
+    rows = {ht=0.9cm}
+  }
+    组员 & 学号 & 组内角色 & 负责模块/任务（优化项/故障编号） & 主要代码位置/提交 & 说明页码 \\
+    组员 1 & & & & & \\
+    组员 2 & & & & & \\
+    组员 3 & & & & & \\
+    组员 4 & & & & & \\
+    组员 5 & & & & & \\
+  \end{datatblr}
+\end{table}
+
+% 可复用组员贡献页宏（每页一位组员，人数不足 5 人时注释或删除多余调用）
+\newcommand{\cqutMemberPage}[1]{%
+  \memberpagetitle{个人贡献说明（组员 #1）}
+  \begin{table}[htbp]
+    \centering
+    \caption{个人贡献说明（组员 #1）}
+    \label{tab:member-#1}
+    \begin{formtblr}{
+      width = \textwidth,
+      colspec = {Q[l,m,3.8cm] X[l,m]},
+      row{1-3} = {ht=0.9cm},
+      row{4-7} = {ht=1.8cm},
+      row{8} = {ht=3.4cm},
+      row{9} = {ht=1.0cm},
+      row{10} = {ht=1.2cm}
+    }
+      姓名 & \\
+      学号 & \\
+      班级 & \\
+      组内角色 & （填写：组长/组员、负责模块或子任务） \\
+      负责模块与具体工作 & （填写：对应任务书条款/优化项；承担的具体任务，如故障 F1/F3 复现、优化 O2 实现、测试与数据采集、报告撰写等） \\
+      关键代码位置 & （填写：文件、函数、行号、commit ID；逐项列出） \\
+      遇到的问题与解决过程 & （填写：现象 $\rightarrow$ 排查过程 $\rightarrow$ 解决方案 $\rightarrow$ 验证结果；至少一个具体问题） \\
+      AI 工具使用记录 & 工具名称与版本：\blankline[4em]\par 使用环节：\blankline[4em]\par 提问内容摘要：\blankline[4em]\par 返回结果存在的问题：\blankline[4em]\par 本人修改与验证：\blankline[4em] \\
+      未使用 AI 声明 & \cbox~本人在本次课程设计中未使用 AI 工具（使用过的不要勾选，改为填写上栏） \\
+      本人声明 & 以上内容真实，本人对提交的代码与报告负责。\par 签名：\blankline[5em]\quad 日期：\blankline[3em]年\blankline[1.8em]月\blankline[1.8em]日 \\
+    \end{formtblr}
+  \end{table}
+}
+
+\cqutMemberPage{1}
+\cqutMemberPage{2}
+\cqutMemberPage{3}
+\cqutMemberPage{4}
+\cqutMemberPage{5}
